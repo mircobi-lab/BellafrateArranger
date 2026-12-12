@@ -37,6 +37,8 @@ set(osal "cpp11" CACHE STRING "" FORCE)
 set(FLUIDSYNTH_DIR "" CACHE PATH "Percorso di una copia locale di FluidSynth")
 if(FLUIDSYNTH_DIR AND EXISTS "${FLUIDSYNTH_DIR}/CMakeLists.txt")
     add_subdirectory("${FLUIDSYNTH_DIR}" fluidsynth EXCLUDE_FROM_ALL)
+    set(fluidsynth_SOURCE_DIR "${FLUIDSYNTH_DIR}")
+    set(fluidsynth_BINARY_DIR "${CMAKE_BINARY_DIR}/fluidsynth")
 else()
     FetchContent_Declare(fluidsynth
         GIT_REPOSITORY https://github.com/FluidSynth/fluidsynth.git
@@ -47,8 +49,11 @@ else()
     FetchContent_MakeAvailable(fluidsynth)
 endif()
 
+# Gli oggetti di FluidSynth entrano direttamente in bfa_gm: il generatore Xcode non compila una libreria
+# fatta solo di $<TARGET_OBJECTS> (la libfluidsynth di FluidSynth), mentre una con un sorgente suo sì.
 add_library(bfa_gm STATIC Source/engine/GmSynth.cpp)
-target_link_libraries(bfa_gm PUBLIC bfa_engine libfluidsynth)
+target_link_libraries(bfa_gm PUBLIC bfa_engine libfluidsynth-OBJ)
+target_include_directories(bfa_gm PUBLIC "${fluidsynth_SOURCE_DIR}/include" "${fluidsynth_BINARY_DIR}/include")
 target_compile_definitions(bfa_gm PUBLIC FLUIDSYNTH_NOT_A_DLL)
 
 add_executable(arranger_test tools/arranger_test.cpp)
