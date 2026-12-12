@@ -1,0 +1,124 @@
+// MBStudio91 Bellafrate Arranger - processore del plugin.
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "Arranger.h"
+#include "TestSounds.h"
+#include "MBStudioMidi.h"
+
+namespace bfa
+{
+juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+juce::File userStyleFolder();
+extern const char* const triggerIds[];      // parametri dei comandi (per MIDI Learn e automazione)
+extern const Cmd triggerCmds[];
+extern const int numTriggers;
+juce::String partParam (const char* prefix, int part);   // "vol_2", "mute_5", "ch_8"
+
+struct StyleEntry
+{
+    juce::String name;
+    juce::String source;          // "MBSTUDIO91" per quelli di fabbrica, altrimenti il percorso del file
+    std::unique_ptr<Style> style;
+};
+}
+
+class BellafrateProcessor : public juce::AudioProcessor
+{
+public:
+    BellafrateProcessor();
+    ~BellafrateProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+    const juce::String getName() const override { return "BellafrateArranger"; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return true; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 2.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return "BELLAFRATE"; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // stili (thread dei messaggi)
+    int numStyles() const { return (int) library.size(); }
+    const bfa::StyleEntry& styleEntry (int i) const { return library[(size_t) i]; }
+    int currentStyle() const { return current; }
+    void selectStyle (int index);
+    juce::String addStyleFile (const juce::File&);          // vuoto se è andata bene, altrimenti il motivo
+    void rescanUserFolder();
+
+    // comandi dal pannello (qualsiasi thread)
+    void sendCommand (bfa::Cmd);
+    void requestPanic() { panicRequested = true; }
+
+    struct Shown
+    {
+        std::atomic<bool> playing { false }, syncArmed { false };
+        std::atomic<int> section { -1 }, pending { -1 }, mainVar { bfa::MainA }, introArmed { -1 };
+        std::atomic<int> bar { 0 }, beat { 0 };
+        std::atomic<int> chordRoot { 0 }, chordType { 0 }, chordBass { -1 };
+        std::atomic<bool> chordValid { false };
+        std::atomic<double> bpm { 120 }, tapBpm { 0 };
+        std::atomic<int> activity { 0 };    // bit per parte: suonata nell'ultimo blocco
+    } shown;
+
+    juce::AudioProcessorValueTreeState params;
+    juce::MidiKeyboardState keyboardState;
+    mbstudio::midi::MidiMapper midiMap { *this, "BellafrateArranger" };
+
+private:
+    struct Sink : bfa::EventSink
+    {
+        std::array<bfa::OutEvent, 8192> ev;
+        int n = 0;
+        void add (const bfa::OutEvent& e) noexcept override { if (n < (int) ev.size()) ev[(size_t) n++] = e; }
+    } sink;
+
+    void loadFactoryStyles();
+    void pollTriggers (int sample) noexcept;
+    bfa::Settings readSettings() const noexcept;
+
+    std::vector<bfa::StyleEntry> library;
+    int current = 0;
+    std::atomic<const bfa::Style*> wanted { nullptr };
+
+    bfa::Arranger engine;
+    bfa::TestSounds sounds;
+    double sr = 44100;
+
+    juce::AbstractFifo cmdFifo { 64 };
+    std::array<int, 64> cmdBuf {};
+    std::atomic<bool> panicRequested { false };
+    juce::MidiBuffer outBuf;
+    bool lastInternal = true, lastMidiOn = true;
+    std::array<bool, 32> lastTrigger {};
+    std::array<int, bfa::NumOutParts> styleVol {}, sentVol {};
+    std::array<int, bfa::NumOutParts> lastChannel {};
+
+    // valori dei parametri letti nel thread audio (puntatori presi una volta sola: nessuna stringa nel processBlock)
+    struct Raw
+    {
+        std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
+                          *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
+                          *internal = nullptr, *midiOut = nullptr, *master = nullptr;
+        std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {};
+        std::array<std::atomic<float>*, bfa::NumParts> mute {};
+        std::array<std::atomic<float>*, 32> trig {};
+    } raw;
+    static bool on (const std::atomic<float>* v) noexcept { return v != nullptr && v->load() > 0.5f; }
+    static int iv (const std::atomic<float>* v) noexcept { return v != nullptr ? juce::roundToInt (v->load()) : 0; }
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BellafrateProcessor)
+};

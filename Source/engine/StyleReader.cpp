@@ -1,0 +1,391 @@
+// Lettura degli stili: file MIDI nel formato MBStudio91 e stili Yamaha SFF1/SFF2 (.sty, .prs, .sst, .bcs).
+// Il CASM Yamaha è letto secondo la struttura documentata pubblicamente (CSEG > Sdec + Ctab/Ctb2):
+// vedi docs/FORMATO-STILI.md per le fonti e per i campi ancora da verificare.
+#include "Style.h"
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+#include <map>
+
+namespace bfa
+{
+const char* partName (int p)
+{
+    static const char* n[NumOutParts] = { "PERCUSSIONI", "BATTERIA", "BASSO", "ACCORDI 1", "ACCORDI 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
+    return p >= 0 && p < NumOutParts ? n[p] : "";
+}
+
+const char* secName (int s)
+{
+    static const char* n[NumSecs] = { "INTRO 1", "INTRO 2", "INTRO 3", "ARRANGER A", "ARRANGER B", "ARRANGER C", "ARRANGER D",
+                                      "FILL A", "FILL B", "FILL C", "FILL D", "BREAK", "ENDING 1", "ENDING 2", "ENDING 3" };
+    return s >= 0 && s < NumSecs ? n[s] : "";
+}
+
+int Style::firstMain() const
+{
+    for (int s = MainA; s <= MainD; ++s) if (has (s)) return s;
+    return NoSec;
+}
+
+namespace
+{
+std::string upperTrim (std::string s)
+{
+    for (auto& ch : s) ch = (char) std::toupper ((unsigned char) ch);
+    while (! s.empty() && (s.back() == ' ' || s.back() == 0 || s.back() == '\r' || s.back() == '\n')) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && s[i] == ' ') ++i;
+    return s.substr (i);
+}
+
+std::string squash (const std::string& s)       // "Fill In AA" -> "FILLINAA"
+{
+    std::string o;
+    for (char ch : upperTrim (s)) if (ch != ' ' && ch != '_' && ch != '-') o += ch;
+    return o;
+}
+
+int sectionFromMarker (const std::string& raw)
+{
+    const auto s = squash (raw);
+    static const std::map<std::string, int> m = {
+        { "INTROA", Intro1 }, { "INTROB", Intro2 }, { "INTROC", Intro3 }, { "INTROD", Intro3 },
+        { "INTRO1", Intro1 }, { "INTRO2", Intro2 }, { "INTRO3", Intro3 },
+        { "MAINA", MainA }, { "MAINB", MainB }, { "MAINC", MainC }, { "MAIND", MainD },
+        { "ARRANGERA", MainA }, { "ARRANGERB", MainB }, { "ARRANGERC", MainC }, { "ARRANGERD", MainD },
+        { "VARA", MainA }, { "VARB", MainB }, { "VARC", MainC }, { "VARD", MainD },
+        { "FILLINAA", FillA }, { "FILLINBB", FillB }, { "FILLINCC", FillC }, { "FILLINDD", FillD },
+        { "FILLA", FillA }, { "FILLB", FillB }, { "FILLC", FillC }, { "FILLD", FillD },
+        { "FILLINBA", Break }, { "BREAK", Break },
+        { "ENDINGA", Ending1 }, { "ENDINGB", Ending2 }, { "ENDINGC", Ending3 }, { "ENDINGD", Ending3 },
+        { "ENDING1", Ending1 }, { "ENDING2", Ending2 }, { "ENDING3", Ending3 },
+    };
+    auto it = m.find (s);
+    return it == m.end() ? NoSec : it->second;
+}
+
+int partFromTrackName (const std::string& raw)
+{
+    const auto s = squash (raw);
+    if (s == "DRUM" || s == "DRUMS" || s == "BATTERIA" || s == "RHYTHM1" || s == "RHYTHMMAIN") return Drum;
+    if (s == "PERC" || s == "PERCUSSIONI" || s == "RHYTHM2" || s == "RHYTHMSUB") return Perc;
+    if (s == "BASS" || s == "BASSO") return Bass;
+    if (s == "ACC1" || s == "ACCORDI1" || s == "CHORD1") return Acc1;
+    if (s == "ACC2" || s == "ACCORDI2" || s == "CHORD2") return Acc2;
+    if (s == "PAD") return Pad;
+    if (s == "PHRASE1" || s == "FRASE1" || s == "PHR1") return Phr1;
+    if (s == "PHRASE2" || s == "FRASE2" || s == "PHR2") return Phr2;
+    return -1;
+}
+
+// canale MIDI (0-15) -> parte: canali 9-16 come negli stili Yamaha, canali 2-7 nel formato MBStudio91
+int partFromChannel (int ch)
+{
+    switch (ch)
+    {
+        case 8: return Perc;   case 9: return Drum;
+        case 10: case 1: return Bass;
+        case 11: case 2: return Acc1;
+        case 12: case 3: return Acc2;
+        case 13: case 4: return Pad;
+        case 14: case 5: return Phr1;
+        case 15: case 6: return Phr2;
+        default: return -1;
+    }
+}
+
+struct Reader
+{
+    const uint8_t* d; size_t n; size_t p = 0;
+    bool ok (size_t k) const { return p + k <= n; }
+    uint32_t u32() { uint32_t v = (uint32_t) d[p] << 24 | (uint32_t) d[p + 1] << 16 | (uint32_t) d[p + 2] << 8 | d[p + 3]; p += 4; return v; }
+    uint16_t u16() { uint16_t v = (uint16_t) (d[p] << 8 | d[p + 1]); p += 2; return v; }
+};
+
+struct RawEv { uint32_t tick; int track; uint8_t status, d1, d2; };
+struct Marker { uint32_t tick; std::string text; };
+
+size_t findTag (const uint8_t* d, size_t n, const char* tag, size_t from)
+{
+    for (size_t i = from; i + 4 <= n; ++i)
+        if (std::memcmp (d + i, tag, 4) == 0) return i;
+    return std::string::npos;
+}
+
+PartRule defaultRule (int part, int sec)
+{
+    PartRule r;
+    const bool introEnd = isIntro (sec) || isEnding (sec);
+    switch (part)
+    {
+        case Perc: case Drum: r.drum = true; r.ntt = Ntt::Bypass; r.ntr = Ntr::RootFixed; break;
+        case Bass: r.ntt = Ntt::Bass; r.lo = 24; r.hi = 67; r.rtr = Rtr::Retrigger; break;
+        case Acc1: case Acc2: r.ntt = introEnd ? Ntt::Melody : Ntt::Chord; r.lo = 48; r.hi = 88; r.rtr = Rtr::PitchShift; break;
+        case Pad: r.ntt = introEnd ? Ntt::Melody : Ntt::Chord; r.lo = 40; r.hi = 96; r.rtr = Rtr::PitchShift; break;
+        default: r.ntt = Ntt::Melody; r.lo = 48; r.hi = 100; r.rtr = Rtr::Retrigger; break;
+    }
+    return r;
+}
+
+// Applica le tabelle canali del CASM alle sezioni elencate nei relativi CSEG
+void readCasm (const uint8_t* d, size_t n, size_t at, Style& st)
+{
+    Reader r { d, n, at };
+    if (! r.ok (8)) return;
+    r.p += 4;
+    const size_t casmEnd = std::min (n, (size_t) r.u32() + r.p);
+    int tables = 0;
+    while (r.p + 8 <= casmEnd)
+    {
+        if (std::memcmp (d + r.p, "CSEG", 4) != 0) { ++r.p; continue; }
+        r.p += 4;
+        const size_t segEnd = std::min (casmEnd, (size_t) r.u32() + r.p);
+        std::vector<int> secs;
+        while (r.p + 8 <= segEnd)
+        {
+            char tag[5] = { 0 };
+            std::memcpy (tag, d + r.p, 4);
+            r.p += 4;
+            const size_t len = r.u32();
+            const size_t body = r.p;
+            if (body + len > segEnd) break;
+            const uint8_t* b = d + body;
+            if (std::strcmp (tag, "Sdec") == 0)
+            {
+                std::string list ((const char*) b, len), item;
+                for (char ch : list + ",")
+                {
+                    if (ch == ',') { const int s = sectionFromMarker (item); if (s != NoSec) secs.push_back (s); item.clear(); }
+                    else item += ch;
+                }
+            }
+            else if ((std::strcmp (tag, "Ctab") == 0 && len >= 26) || (std::strcmp (tag, "Ctb2") == 0 && len >= 40))
+            {
+                const bool sff2 = tag[2] == 'b';
+                const int part = partFromChannel (b[0] & 15);
+                if (part >= 0)
+                {
+                    PartRule rule;
+                    rule.srcRoot = b[18] % 12;
+                    rule.srcType = b[19];
+                    // Ctab: NTR, NTT, high key, limiti, RTR ai byte 20-25.
+                    // Ctb2 (SFF2): i byte 20-21 sono le soglie delle tre fasce; si usa la fascia centrale (byte 28-33). Da verificare.
+                    const uint8_t* g = sff2 ? b + 28 : b + 20;
+                    rule.ntr = (Ntr) std::min<int> (g[0], 3);
+                    const int ntt = g[1];
+                    if (sff2)
+                    {
+                        const bool bass = (ntt & 0x80) != 0;
+                        const int t = ntt & 0x7f;
+                        rule.ntt = bass ? Ntt::Bass : t == 0 ? Ntt::Bypass : t == 2 ? Ntt::Chord : Ntt::Melody;
+                    }
+                    else rule.ntt = (Ntt) std::min (ntt, 5);
+                    rule.highKey = g[2] % 12;
+                    rule.lo = g[3] & 127;
+                    rule.hi = g[4] & 127;
+                    rule.rtr = (Rtr) std::min<int> (g[5], 5);
+                    rule.drum = part == Drum || part == Perc || (rule.ntt == Ntt::Bypass && rule.ntr == Ntr::RootFixed);
+                    for (int s : secs) st.secs[(size_t) s].rules[(size_t) part] = rule;
+                    ++tables;
+                }
+            }
+            r.p = body + len;
+        }
+        r.p = segEnd;
+    }
+    if (tables == 0) st.warnings.push_back ("CASM senza tabelle dei canali: uso le regole predefinite");
+}
+}
+
+bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, std::string& error)
+{
+    st = Style();
+    st.name = name;
+    st.format = "MBSTUDIO91";
+    Reader r { d, n };
+    if (n < 14 || std::memcmp (d, "MThd", 4) != 0) { error = "non è un file MIDI né uno stile Yamaha"; return false; }
+    r.p = 4;
+    const uint32_t hlen = r.u32();
+    if (hlen < 6 || ! r.ok (6)) { error = "intestazione MIDI rovinata"; return false; }
+    r.u16();
+    const int ntrk = r.u16();
+    const int division = r.u16();
+    if (division & 0x8000 || division == 0) { error = "il file usa il tempo SMPTE: non è uno stile"; return false; }
+    r.p = 8 + hlen;
+    const double ppq = division;
+
+    // negli stili Yamaha la lunghezza dichiarata della traccia può sforare dentro il CASM: ci si ferma lì
+    const size_t casm = findTag (d, n, "CASM", r.p);
+
+    std::vector<RawEv> evs;
+    std::vector<Marker> markers;
+    std::map<int, std::string> trackNames;
+    uint32_t endTick = 0;
+    bool haveTempo = false, haveSig = false;
+
+    for (int t = 0; t < ntrk && r.ok (8); ++t)
+    {
+        if (std::memcmp (d + r.p, "MTrk", 4) != 0) break;
+        r.p += 4;
+        const uint32_t len = r.u32();
+        size_t end = std::min (n, r.p + len);
+        if (casm != std::string::npos && casm > r.p && casm < end) end = casm;
+        uint32_t tick = 0;
+        uint8_t running = 0;
+        while (r.p < end)
+        {
+            uint32_t delta = 0;
+            for (int k = 0; k < 4 && r.p < end; ++k) { const uint8_t c = d[r.p++]; delta = (delta << 7) | (c & 0x7f); if (! (c & 0x80)) break; }
+            tick += delta;
+            if (r.p >= end) break;
+            uint8_t st8 = d[r.p];
+            if (st8 & 0x80) { ++r.p; if (st8 < 0xf0) running = st8; }
+            else if (running) st8 = running;
+            else break;
+
+            if (st8 == 0xff)
+            {
+                if (r.p + 1 > end) break;
+                const uint8_t type = d[r.p++];
+                uint32_t ml = 0;
+                for (int k = 0; k < 4 && r.p < end; ++k) { const uint8_t c = d[r.p++]; ml = (ml << 7) | (c & 0x7f); if (! (c & 0x80)) break; }
+                if (r.p + ml > end) { r.p = end; break; }
+                const uint8_t* m = d + r.p;
+                if (type == 0x51 && ml == 3 && ! haveTempo) { st.tempo = 60000000.0 / (double) (m[0] << 16 | m[1] << 8 | m[2]); haveTempo = true; }
+                else if (type == 0x58 && ml >= 2 && ! haveSig) { st.sigNum = std::max (1, (int) m[0]); st.sigDen = 1 << std::min (4, (int) m[1]); haveSig = true; }
+                else if (type == 0x06 || (type == 0x01 && sectionFromMarker (std::string ((const char*) m, ml)) != NoSec))
+                    markers.push_back ({ tick, std::string ((const char*) m, ml) });
+                else if (type == 0x03 && ! trackNames.count (t)) trackNames[t] = std::string ((const char*) m, ml);
+                r.p += ml;
+            }
+            else if (st8 == 0xf0 || st8 == 0xf7)
+            {
+                uint32_t sl = 0;
+                for (int k = 0; k < 4 && r.p < end; ++k) { const uint8_t c = d[r.p++]; sl = (sl << 7) | (c & 0x7f); if (! (c & 0x80)) break; }
+                r.p += sl;
+            }
+            else
+            {
+                const int hi = st8 & 0xf0;
+                const int nd = (hi == 0xc0 || hi == 0xd0) ? 1 : 2;
+                if (r.p + nd > end) break;
+                const uint8_t a = d[r.p], b = nd == 2 ? d[r.p + 1] : 0;
+                r.p += nd;
+                evs.push_back ({ tick, t, st8, a, b });
+            }
+            endTick = std::max (endTick, tick);
+        }
+        r.p = end;
+        if (casm != std::string::npos && r.p == casm) break;
+    }
+
+    // formato e inizio delle sezioni
+    for (auto& m : markers)
+    {
+        const auto s = squash (m.text);
+        if (s == "SFF1" || s == "SFF2") st.format = s;
+    }
+    struct Span { int sec; uint32_t from, to; };
+    std::vector<Marker> sorted = markers;
+    std::stable_sort (sorted.begin(), sorted.end(), [] (const Marker& a, const Marker& b) { return a.tick < b.tick; });
+    std::vector<Span> spans;
+    uint32_t firstSection = UINT32_MAX;
+    for (size_t i = 0; i < sorted.size(); ++i)
+    {
+        const int s = sectionFromMarker (sorted[i].text);
+        if (s == NoSec) continue;
+        uint32_t to = endTick;
+        for (size_t k = i + 1; k < sorted.size(); ++k)
+            if (sorted[k].tick > sorted[i].tick) { to = sorted[k].tick; break; }
+        spans.push_back ({ s, sorted[i].tick, to });
+        firstSection = std::min (firstSection, sorted[i].tick);
+    }
+    if (spans.empty())
+    {
+        // file MIDI senza marcatori: tutto il brano diventa l'Arranger A
+        spans.push_back ({ MainA, 0, endTick });
+        firstSection = 0;
+        st.warnings.push_back ("nessun marcatore di sezione: tutto il file è ARRANGER A");
+    }
+
+    const double bpb = st.beatsPerBar();
+    for (auto& sp : spans)
+    {
+        auto& sec = st.secs[(size_t) sp.sec];
+        if (sec.present) continue;     // sezione ripetuta: vale la prima
+        sec.present = true;
+        double len = (sp.to - sp.from) / ppq;
+        const double bars = len / bpb;
+        if (std::abs (bars - std::round (bars)) < 0.05) len = std::max (1.0, std::round (bars)) * bpb;
+        sec.length = std::max (len, bpb * 0.25);
+        for (int p = 0; p < NumParts; ++p) sec.rules[(size_t) p] = defaultRule (p, sp.sec);
+    }
+
+    // note e controlli
+    auto partOf = [&] (const RawEv& e)
+    {
+        auto it = trackNames.find (e.track);
+        if (it != trackNames.end()) { const int p = partFromTrackName (it->second); if (p >= 0) return p; }
+        return partFromChannel (e.status & 15);
+    };
+    auto spanOf = [&] (uint32_t tick) -> const Span*
+    {
+        for (auto& sp : spans) if (tick >= sp.from && tick < sp.to) return &sp;
+        return nullptr;
+    };
+
+    std::stable_sort (evs.begin(), evs.end(), [] (const RawEv& a, const RawEv& b) { return a.tick < b.tick; });
+    std::map<int, std::vector<std::pair<uint32_t, uint8_t>>> open;    // (part<<8 | pitch) -> note aperte
+    int unknown = 0;
+    for (auto& e : evs)
+    {
+        const int hi = e.status & 0xf0;
+        const int part = partOf (e);
+        if (part < 0) { if (hi == 0x90 && e.d2) ++unknown; continue; }
+        const bool on = hi == 0x90 && e.d2 > 0;
+        const bool off = hi == 0x80 || (hi == 0x90 && e.d2 == 0);
+        const int key = part << 8 | e.d1;
+        if (on) { open[key].push_back ({ e.tick, e.d2 }); continue; }
+        if (off)
+        {
+            auto& v = open[key];
+            if (v.empty()) continue;
+            const auto [start, vel] = v.front();
+            v.erase (v.begin());
+            if (const Span* sp = spanOf (start))
+            {
+                auto& sec = st.secs[(size_t) sp->sec];
+                if (sec.parts[(size_t) part].notes.size() > 20000) continue;
+                const double b = (start - sp->from) / ppq;
+                const double l = std::max (1.0 / ppq, std::min ((double) (e.tick - start), (double) (sp->to - start)) / ppq);
+                if (b < sec.length) sec.parts[(size_t) part].notes.push_back ({ b, l, e.d1, vel });
+            }
+            continue;
+        }
+        if (hi == 0xb0 || hi == 0xc0 || hi == 0xe0)
+        {
+            const Ctrl c { 0, (uint8_t) hi, e.d1, e.d2 };
+            if (e.tick < firstSection) st.setup[(size_t) part].push_back (c);
+            else if (const Span* sp = spanOf (e.tick))
+            {
+                auto cc = c;
+                cc.beat = (e.tick - sp->from) / ppq;
+                auto& sec = st.secs[(size_t) sp->sec];
+                if (cc.beat < sec.length && sec.parts[(size_t) part].ctrls.size() < 4000) sec.parts[(size_t) part].ctrls.push_back (cc);
+            }
+        }
+    }
+    if (unknown > 0) st.warnings.push_back (std::to_string (unknown) + " note su canali non usati dall'arranger sono state ignorate");
+
+    for (auto& sec : st.secs)
+        for (auto& tr : sec.parts)
+            std::stable_sort (tr.notes.begin(), tr.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
+
+    if (casm != std::string::npos) readCasm (d, n, casm, st);
+
+    if (st.firstMain() == NoSec) { error = "lo stile non ha nessuna sezione ARRANGER (Main A-D)"; return false; }
+    return true;
+}
+}

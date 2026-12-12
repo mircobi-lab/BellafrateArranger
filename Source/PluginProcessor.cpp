@@ -1,0 +1,397 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "BfaStyles.h"
+
+namespace bfa
+{
+const char* const triggerIds[] = { "startstop", "syncstart", "intro1", "intro2", "intro3", "vara", "varb", "varc", "vard",
+                                   "fill", "break", "ending1", "ending2", "ending3", "tap" };
+const Cmd triggerCmds[] = { Cmd::StartStop, Cmd::SyncStart, Cmd::Intro1, Cmd::Intro2, Cmd::Intro3, Cmd::VarA, Cmd::VarB, Cmd::VarC, Cmd::VarD,
+                            Cmd::Fill, Cmd::Break, Cmd::Ending1, Cmd::Ending2, Cmd::Ending3, Cmd::TempoTap };
+const int numTriggers = (int) (sizeof (triggerIds) / sizeof (triggerIds[0]));
+
+namespace
+{
+const char* triggerNames[] = { "Start/Stop", "Sync start", "Intro 1", "Intro 2", "Intro 3", "Arranger A", "Arranger B", "Arranger C", "Arranger D",
+                               "Fill", "Break", "Ending 1", "Ending 2", "Ending 3", "Tap tempo" };
+// canali MIDI di uscita predefiniti: batteria e percussioni sul 10 (GM), poi 2-7, destra 1, sinistra 8
+const int defaultChannel[NumOutParts] = { 10, 10, 2, 3, 4, 5, 6, 7, 1, 8 };
+
+juce::String noteWithOctave (int n)
+{
+    return juce::String (noteName (n % 12)) + juce::String (n / 12 - 1);
+}
+}
+
+juce::String partParam (const char* prefix, int part) { return juce::String (prefix) + "_" + juce::String (part); }
+
+juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
+{
+    using namespace juce;
+    AudioProcessorValueTreeState::ParameterLayout l;
+    auto B = [&] (const String& id, const String& name, bool def) { l.add (std::make_unique<AudioParameterBool> (ParameterID { id, 1 }, name, def)); };
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "tempo", 1 }, "Tempo", NormalisableRange<float> (30.f, 250.f, 1.f), 100.f,
+                                                  AudioParameterFloatAttributes().withLabel ("BPM")));
+    B ("tempolock", "Tempo lock", false);
+    B ("synchost", "Tempo dalla DAW", false);
+    l.add (std::make_unique<AudioParameterInt> (ParameterID { "transpose", 1 }, "Transpose", -12, 12, 0));
+    l.add (std::make_unique<AudioParameterInt> (ParameterID { "split", 1 }, "Split", 24, 96, 54, AudioParameterIntAttributes()
+                                                    .withStringFromValueFunction ([] (int v, int) { return noteWithOctave (v); })));
+    StringArray chans { "SPLIT" };
+    for (int c = 1; c <= 16; ++c) chans.add ("CANALE " + String (c));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "chordch", 1 }, "Accordi da", chans, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "chordmode", 1 }, "Riconoscimento accordi", StringArray { "FINGERED", "SINGLE FINGER" }, 0));
+    B ("memory", "Memoria accordo", true);
+    B ("bassinv", "Basso rivoltato", false);
+    B ("lower", "Sinistra suona", false);
+    B ("autofill", "Auto fill", true);
+    B ("internal", "Suoni interni", true);
+    B ("midiout", "Uscita MIDI", true);
+    auto percent = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.f)) + "%"; })
+                                                  .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue() / 100.f; });
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Volume generale", NormalisableRange<float> (0.f, 1.f), 0.8f, percent));
+    for (int p = 0; p < NumOutParts; ++p)
+    {
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { partParam ("vol", p), 1 }, String ("Volume ") + partName (p), NormalisableRange<float> (0.f, 1.f), 0.8f, percent));
+        l.add (std::make_unique<AudioParameterInt> (ParameterID { partParam ("ch", p), 1 }, String ("Canale MIDI ") + partName (p), 1, 16, defaultChannel[p]));
+        if (p < NumParts) B (partParam ("mute", p), String ("Mute ") + partName (p), false);
+    }
+    for (int t = 0; t < numTriggers; ++t) B (triggerIds[t], triggerNames[t], false);
+    return l;
+}
+
+juce::File userStyleFolder()
+{
+    auto f = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("MBStudio91").getChildFile ("BellafrateArranger").getChildFile ("Stili");
+    f.createDirectory();
+    return f;
+}
+}
+
+using namespace bfa;
+
+BellafrateProcessor::BellafrateProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      params (*this, nullptr, "BELLAFRATE", createLayout())
+{
+    auto g = [this] (const juce::String& id) { return params.getRawParameterValue (id); };
+    raw.tempo = g ("tempo"); raw.syncHost = g ("synchost"); raw.transpose = g ("transpose"); raw.split = g ("split");
+    raw.chordCh = g ("chordch"); raw.chordMode = g ("chordmode"); raw.memory = g ("memory"); raw.bassInv = g ("bassinv");
+    raw.lower = g ("lower"); raw.autoFill = g ("autofill"); raw.internal = g ("internal"); raw.midiOut = g ("midiout"); raw.master = g ("master");
+    for (int p = 0; p < NumOutParts; ++p)
+    {
+        raw.vol[(size_t) p] = g (partParam ("vol", p));
+        raw.ch[(size_t) p] = g (partParam ("ch", p));
+        if (p < NumParts) raw.mute[(size_t) p] = g (partParam ("mute", p));
+    }
+    for (int t = 0; t < numTriggers; ++t) raw.trig[(size_t) t] = g (triggerIds[t]);
+
+    // MIDI Learn: banco A i comandi principali, B le variazioni, C i volumi, D le impostazioni
+    midiMap.setBanks ({ juce::StringArray { "startstop", "syncstart", "fill", "break", "intro1", "ending1", "tap", "tempo" },
+                        juce::StringArray { "vara", "varb", "varc", "vard", "intro2", "intro3", "ending2", "ending3" },
+                        juce::StringArray { "vol_1", "vol_0", "vol_2", "vol_3", "vol_4", "vol_5", "vol_6", "vol_7" },
+                        juce::StringArray { "master", "transpose", "split", "vol_8", "vol_9", "memory", "autofill", "lower" } });
+    midiMap.loadDefault();
+
+    styleVol.fill (100);
+    sentVol.fill (-1);
+    lastChannel.fill (0);
+    loadFactoryStyles();
+    rescanUserFolder();
+    selectStyle (0);
+}
+
+void BellafrateProcessor::loadFactoryStyles()
+{
+    for (int i = 0; i < BfaStyles::namedResourceListSize; ++i)
+    {
+        int size = 0;
+        const char* data = BfaStyles::getNamedResource (BfaStyles::namedResourceList[i], size);
+        if (data == nullptr) continue;
+        juce::String name = juce::String (BfaStyles::originalFilenames[i]).upToLastOccurrenceOf (".", false, false);
+        if (name.length() > 3 && juce::CharacterFunctions::isDigit (name[0]) && name[2] == '_') name = name.substring (3);
+        name = name.replaceCharacter ('_', ' ');
+        StyleEntry e;
+        e.name = name;
+        e.source = "MBSTUDIO91";
+        e.style = std::make_unique<Style>();
+        std::string err;
+        if (loadStyle ((const uint8_t*) data, (size_t) size, name.toStdString(), *e.style, err))
+            library.push_back (std::move (e));
+    }
+}
+
+juce::String BellafrateProcessor::addStyleFile (const juce::File& f)
+{
+    for (int i = 0; i < (int) library.size(); ++i)
+        if (library[(size_t) i].source == f.getFullPathName()) { selectStyle (i); return {}; }
+    juce::MemoryBlock mb;
+    if (! f.loadFileAsData (mb)) return "impossibile leggere il file";
+    StyleEntry e;
+    e.name = f.getFileNameWithoutExtension();
+    e.source = f.getFullPathName();
+    e.style = std::make_unique<Style>();
+    std::string err;
+    if (! loadStyle ((const uint8_t*) mb.getData(), mb.getSize(), e.name.toStdString(), *e.style, err))
+        return juce::String::fromUTF8 (err.c_str());
+    library.push_back (std::move (e));
+    selectStyle ((int) library.size() - 1);
+    return {};
+}
+
+void BellafrateProcessor::rescanUserFolder()
+{
+    auto files = userStyleFolder().findChildFiles (juce::File::findFiles, true, "*.mid;*.midi;*.sty;*.prs;*.sst;*.bcs");
+    files.sort();
+    const int keep = current;
+    for (auto& f : files)
+    {
+        bool known = false;
+        for (auto& e : library) known = known || e.source == f.getFullPathName();
+        if (known) continue;
+        juce::MemoryBlock mb;
+        if (! f.loadFileAsData (mb)) continue;
+        StyleEntry e;
+        e.name = f.getFileNameWithoutExtension();
+        e.source = f.getFullPathName();
+        e.style = std::make_unique<Style>();
+        std::string err;
+        if (loadStyle ((const uint8_t*) mb.getData(), mb.getSize(), e.name.toStdString(), *e.style, err))
+            library.push_back (std::move (e));
+    }
+    current = keep;
+}
+
+void BellafrateProcessor::selectStyle (int index)
+{
+    if (index < 0 || index >= (int) library.size()) return;
+    current = index;
+    const Style* s = library[(size_t) index].style.get();
+    wanted.store (s);
+    if (! (params.getRawParameterValue ("tempolock")->load() > 0.5f))
+        if (auto* t = params.getParameter ("tempo"))
+            t->setValueNotifyingHost (t->convertTo0to1 ((float) juce::jlimit (30.0, 250.0, s->tempo)));
+}
+
+void BellafrateProcessor::sendCommand (Cmd c)
+{
+    const auto scope = cmdFifo.write (1);
+    if (scope.blockSize1 > 0) cmdBuf[(size_t) scope.startIndex1] = (int) c;
+    else if (scope.blockSize2 > 0) cmdBuf[(size_t) scope.startIndex2] = (int) c;
+}
+
+bool BellafrateProcessor::isBusesLayoutSupported (const BusesLayout& l) const
+{
+    return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+void BellafrateProcessor::prepareToPlay (double sampleRate, int)
+{
+    sr = sampleRate;
+    sounds.prepare (sampleRate);
+    sentVol.fill (-1);
+    outBuf.ensureSize (32768);
+}
+
+Settings BellafrateProcessor::readSettings() const noexcept
+{
+    Settings s;
+    s.split = iv (raw.split);
+    s.chordChannel = iv (raw.chordCh);
+    s.chordMode = iv (raw.chordMode) == 1 ? ChordMode::Single : ChordMode::Fingered;
+    s.memory = on (raw.memory);
+    s.bassInversion = on (raw.bassInv);
+    s.lowerOn = on (raw.lower);
+    s.autoFill = on (raw.autoFill);
+    s.transpose = iv (raw.transpose);
+    for (int p = 0; p < NumParts; ++p) s.mute[(size_t) p] = on (raw.mute[(size_t) p]);
+    return s;
+}
+
+void BellafrateProcessor::pollTriggers (int sample) noexcept
+{
+    for (int t = 0; t < numTriggers; ++t)
+    {
+        const bool v = on (raw.trig[(size_t) t]);
+        if (v && ! lastTrigger[(size_t) t]) engine.command (triggerCmds[t], sample, sink);
+        lastTrigger[(size_t) t] = v;
+    }
+}
+
+void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals nd;
+    const int n = buffer.getNumSamples();
+    buffer.clear();
+    sink.n = 0;
+
+    midiMap.process (midi);
+    keyboardState.processNextMidiBuffer (midi, 0, n, true);
+
+    const bool internalOn = on (raw.internal), midiOn = on (raw.midiOut);
+    auto& out = outBuf;     // il MIDI che entra non esce così com'è: l'uscita si ricostruisce qui
+    out.clear();
+    if (! internalOn && lastInternal) sounds.panic();
+    if (! midiOn && lastMidiOn)
+        for (int c = 1; c <= 16; ++c) out.addEvent (juce::MidiMessage::allNotesOff (c), 0);
+    lastInternal = internalOn;
+
+    if (panicRequested.exchange (false))
+    {
+        engine.panic (0, sink);
+        sounds.panic();
+        sink.n = 0;
+        midi.clear();
+        for (int c = 1; c <= 16; ++c)
+        {
+            out.addEvent (juce::MidiMessage::allSoundOff (c), 0);
+            out.addEvent (juce::MidiMessage::allNotesOff (c), 0);
+            out.addEvent (juce::MidiMessage::controllerEvent (c, 64, 0), 0);
+        }
+    }
+
+    if (const Style* w = wanted.load(); w != engine.style()) engine.setStyle (w);
+    engine.setSettings (readSettings());
+
+    double bpm = raw.tempo->load();
+    if (on (raw.syncHost))
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+                if (auto hb = pos->getBpm()) bpm = *hb;
+    shown.bpm = bpm;
+
+    pollTriggers (0);
+    {
+        const auto scope = cmdFifo.read (cmdFifo.getNumReady());
+        for (int i = 0; i < scope.blockSize1; ++i) engine.command ((Cmd) cmdBuf[(size_t) (scope.startIndex1 + i)], 0, sink);
+        for (int i = 0; i < scope.blockSize2; ++i) engine.command ((Cmd) cmdBuf[(size_t) (scope.startIndex2 + i)], 0, sink);
+    }
+
+    int done = 0;
+    for (const auto meta : midi)
+    {
+        const int pos = juce::jlimit (0, n, meta.samplePosition);
+        if (pos > done) { engine.run (done, pos, sr, bpm, sink); done = pos; }
+        const auto m = meta.getMessage();
+        if (m.isSysEx() || m.isMetaEvent()) continue;
+        if (m.isAllSoundOff() || m.isResetAllControllers()) { engine.panic (pos, sink); sounds.panic(); continue; }
+        engine.midiIn (m.getRawData(), m.getRawDataSize(), juce::jmin (pos, n - 1), sink);
+    }
+    if (done < n) engine.run (done, n, sr, bpm, sink);
+    if (engine.tempoFromTap() > 0) shown.tapBpm = engine.tempoFromTap();
+
+    // ordina gli eventi per campione (ordinamento per inserimento: stabile e senza allocazioni)
+    for (int i = 1; i < sink.n; ++i)
+    {
+        const auto e = sink.ev[(size_t) i];
+        int k = i - 1;
+        while (k >= 0 && sink.ev[(size_t) k].sample > e.sample) { sink.ev[(size_t) (k + 1)] = sink.ev[(size_t) k]; --k; }
+        sink.ev[(size_t) (k + 1)] = e;
+    }
+
+    // volumi: guadagno per i suoni interni, CC 7 scalato per l'uscita MIDI
+    for (int part = 0; part < NumOutParts; ++part)
+    {
+        const float v = raw.vol[(size_t) part]->load();
+        sounds.setPartGain (part, v / 0.8f);
+        const int ch = juce::jlimit (1, 16, iv (raw.ch[(size_t) part]));
+        if (lastChannel[(size_t) part] != 0 && lastChannel[(size_t) part] != ch && midiOn)
+            out.addEvent (juce::MidiMessage::allNotesOff (lastChannel[(size_t) part]), 0);
+        lastChannel[(size_t) part] = ch;
+        const int cc = juce::jlimit (0, 127, juce::roundToInt (styleVol[(size_t) part] * v / 0.8f));
+        if (cc != sentVol[(size_t) part] && midiOn) { out.addEvent (juce::MidiMessage::controllerEvent (ch, 7, cc), 0); }
+        sentVol[(size_t) part] = cc;
+    }
+    sounds.setMaster (raw.master->load() * 0.7f);
+
+    auto* L = buffer.getWritePointer (0);
+    auto* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : L;
+    int rendered = 0, activity = 0;
+    for (int i = 0; i < sink.n; ++i)
+    {
+        auto e = sink.ev[(size_t) i];
+        const int s = juce::jlimit (0, n - 1, e.sample);
+        if (internalOn && s > rendered) { sounds.render (L + rendered, R + rendered, s - rendered); rendered = s; }
+        if (e.part < 0 || e.part >= NumOutParts) continue;
+        const int hi = e.bytes[0] & 0xf0;
+        if (hi == 0x90) activity |= 1 << e.part;
+        if (hi == 0xb0 && e.bytes[1] == 7)
+        {
+            styleVol[(size_t) e.part] = e.bytes[2];
+            const int cc = juce::jlimit (0, 127, juce::roundToInt (e.bytes[2] * raw.vol[(size_t) e.part]->load() / 0.8f));
+            sentVol[(size_t) e.part] = cc;
+            e.bytes[2] = (uint8_t) cc;
+            if (internalOn) { const uint8_t full[3] = { 0xb0, 7, 100 }; sounds.handle (e.part, full, 3); }   // il volume interno lo dà il mixer
+        }
+        else if (internalOn) sounds.handle (e.part, e.bytes, e.size);
+        if (midiOn)
+        {
+            const int ch = lastChannel[(size_t) e.part] - 1;
+            const uint8_t b0 = (uint8_t) (hi | ch);
+            if (e.size >= 3) out.addEvent (juce::MidiMessage (b0, e.bytes[1], e.bytes[2]), s);
+            else if (e.size == 2) out.addEvent (juce::MidiMessage (b0, e.bytes[1]), s);
+        }
+    }
+    if (internalOn && rendered < n) sounds.render (L + rendered, R + rendered, n - rendered);
+    midi.swapWith (out);
+    lastMidiOn = midiOn;
+
+    const auto st = engine.status();
+    shown.playing = st.playing; shown.syncArmed = st.syncArmed;
+    shown.section = st.section; shown.pending = st.pending; shown.mainVar = st.mainVar; shown.introArmed = st.introArmed;
+    shown.bar = st.bar; shown.beat = st.beat;
+    shown.chordRoot = st.chord.root; shown.chordType = st.chord.type; shown.chordBass = st.chord.bass; shown.chordValid = st.chord.valid;
+    shown.activity = shown.activity.load() | activity;
+}
+
+void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    juce::XmlElement xml ("BELLAFRATE");
+    auto state = params.copyState();
+    state.removeChild (state.getChildWithName ("MIDIMAP"), nullptr);
+    state.appendChild (midiMap.toValueTree(), nullptr);
+    xml.addChildElement (state.createXml().release());
+    if (current >= 0 && current < (int) library.size())
+    {
+        xml.setAttribute ("style", library[(size_t) current].name);
+        xml.setAttribute ("source", library[(size_t) current].source);
+    }
+    auto* files = xml.createNewChildElement ("FILES");
+    for (auto& e : library)
+        if (e.source != "MBSTUDIO91") files->createNewChildElement ("FILE")->setAttribute ("path", e.source);
+    copyXmlToBinary (xml, dest);
+}
+
+void BellafrateProcessor::setStateInformation (const void* data, int size)
+{
+    auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName ("BELLAFRATE")) return;
+    if (auto* files = xml->getChildByName ("FILES"))
+        for (auto* f : files->getChildIterator())
+        {
+            const juce::File file (f->getStringAttribute ("path"));
+            bool known = false;
+            for (auto& e : library) known = known || e.source == file.getFullPathName();
+            if (! known && file.existsAsFile()) { const int keep = current; addStyleFile (file); current = keep; }
+        }
+    if (auto* c = xml->getChildByName (params.state.getType()))
+    {
+        auto tree = juce::ValueTree::fromXml (*c);
+        midiMap.fromValueTree (tree.getChildWithName ("MIDIMAP"));
+        tree.removeChild (tree.getChildWithName ("MIDIMAP"), nullptr);
+        params.replaceState (tree);
+    }
+    const auto source = xml->getStringAttribute ("source"), name = xml->getStringAttribute ("style");
+    for (int i = 0; i < (int) library.size(); ++i)
+        if (library[(size_t) i].source == source && library[(size_t) i].name == name)
+        {
+            // il tempo salvato vale più di quello dello stile
+            const float t = params.getRawParameterValue ("tempo")->load();
+            selectStyle (i);
+            if (auto* tp = params.getParameter ("tempo")) tp->setValueNotifyingHost (tp->convertTo0to1 (t));
+            break;
+        }
+}
+
+juce::AudioProcessorEditor* BellafrateProcessor::createEditor() { return new BellafrateEditor (*this); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new BellafrateProcessor(); }

@@ -1,0 +1,233 @@
+// Prova del motore senza DAW: controlli automatici e demo audio (WAV) con i suoni interni.
+//   arranger_test check                      controlli su accordi e trasposizioni
+//   arranger_test style <file>               legge uno stile e lo suona per intero (note appese?)
+//   arranger_test demo <file> <out.wav>      demo con giro DO LAm FA SOL e cambi di variazione
+#include "Arranger.h"
+#include "TestSounds.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <vector>
+
+using namespace bfa;
+
+namespace
+{
+int failures = 0;
+#define CHECK(cond, ...) do { if (! (cond)) { ++failures; std::printf ("ERRORE: "); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
+
+struct Sink : EventSink
+{
+    std::vector<OutEvent> ev;
+    void add (const OutEvent& e) noexcept override { ev.push_back (e); }
+};
+
+Chord fromNotes (std::initializer_list<int> notes, ChordMode m = ChordMode::Fingered)
+{
+    bool held[128] = {};
+    for (int n : notes) held[n] = true;
+    return recognise (held, m);
+}
+
+bool loadFile (const char* path, Style& st)
+{
+    std::ifstream f (path, std::ios::binary);
+    std::vector<uint8_t> d ((std::istreambuf_iterator<char> (f)), {});
+    std::string err;
+    if (! loadStyle (d.data(), d.size(), path, st, err)) { std::printf ("%s: %s\n", path, err.c_str()); return false; }
+    return true;
+}
+
+void checks()
+{
+    struct { std::initializer_list<int> notes; const char* name; } chords[] = {
+        { { 60, 64, 67 }, "DO" }, { { 57, 60, 64 }, "LA m" }, { { 55, 59, 62, 65 }, "SOL 7" }, { { 60, 64, 67, 69 }, "DO 6" },
+        { { 57, 60, 64, 67 }, "LA m7" }, { { 52, 55, 60 }, "DO/MI" }, { { 53, 57, 60, 64 }, "FA 7+" }, { { 59, 62, 65, 69 }, "SI m7(b5)" },
+        { { 50, 53, 56, 59 }, "RE dim7" }, { { 60, 65, 67 }, "DO sus4" }, { { 58, 62, 65 }, "SIb" }, { { 51, 54, 58 }, "MIb m" },
+        { { 48 }, "DO" }, { { 60, 63 }, "DO m" },
+    };
+    for (auto& c : chords)
+    {
+        const auto got = chordName (fromNotes (c.notes));
+        CHECK (got == c.name, "accordo atteso %s, riconosciuto %s", c.name, got.c_str());
+    }
+    // single finger: tasto più acuto = fondamentale, nero a sinistra = minore, bianco = settima
+    CHECK (chordName (fromNotes ({ 57 }, ChordMode::Single)) == "LA", "single LA");
+    CHECK (chordName (fromNotes ({ 56, 57 }, ChordMode::Single)) == "LA m", "single LA m");
+    CHECK (chordName (fromNotes ({ 55, 57 }, ChordMode::Single)) == "LA 7", "single LA 7");
+    CHECK (chordName (fromNotes ({ 54, 55, 57 }, ChordMode::Single)) == "LA m7", "single LA m7");
+
+    PartRule acc; acc.ntt = Ntt::Chord; acc.lo = 48; acc.hi = 88;
+    PartRule bass; bass.ntt = Ntt::Bass; bass.lo = 24; bass.hi = 67;
+    auto tr = [] (std::initializer_list<int> src, const PartRule& r, Chord c, bool inv = false)
+    {
+        std::vector<int> v;
+        for (int s : src) v.push_back (transformNote (s, r, c, inv));
+        return v;
+    };
+    auto C = [] (int root, int type, int bassPc = -1) { Chord c; c.root = root; c.type = type; c.bass = bassPc; c.valid = true; return c; };
+    CHECK ((tr ({ 60, 64, 67 }, acc, C (9, Min)) == std::vector<int> { 57, 60, 64 }), "DO MI SOL su LA m");
+    CHECK ((tr ({ 60, 64, 67 }, acc, C (7, Sev)) == std::vector<int> { 55, 59, 62 }), "DO MI SOL su SOL 7");
+    CHECK ((tr ({ 60, 64, 67, 71 }, acc, C (7, Sev)) == std::vector<int> { 55, 59, 62, 65 }), "settima su SOL 7");
+    CHECK ((tr ({ 60, 64, 67, 71 }, acc, C (0, Maj)) == std::vector<int> { 60, 64, 67, 72 }), "settima maggiore su DO: raddoppio");
+    CHECK ((tr ({ 60, 64, 67 }, acc, C (2, Min7b5)) == std::vector<int> { 62, 65, 68 }), "RE m7(b5)");
+    CHECK ((tr ({ 60, 64, 67 }, acc, C (5, Sus4)) == std::vector<int> { 65, 70, 72 }), "FA sus4");
+    CHECK ((tr ({ 36, 43, 45 }, bass, C (9, Min)) == std::vector<int> { 33, 40, 42 }), "basso su LA m");
+    CHECK ((tr ({ 36 }, bass, C (0, Maj, 4), true) == std::vector<int> { 40 }), "basso rivoltato DO/MI");
+    CHECK ((tr ({ 60, 61, 63 }, acc, C (0, Maj)) == std::vector<int> { 60, 61, 63 }), "note cromatiche su DO restano");
+    PartRule drum; drum.drum = true;
+    CHECK ((tr ({ 36, 38 }, drum, C (9, Min)) == std::vector<int> { 36, 38 }), "batteria non trasposta");
+    std::printf ("controlli accordi e trasposizioni: %s\n", failures == 0 ? "OK" : "con errori");
+}
+
+// suona tutto lo stile e controlla che ogni nota accesa venga spenta
+void playStyle (const Style& st, Sink& sink, double sr, std::vector<std::pair<double, std::vector<int>>> script, double seconds, bool verbose)
+{
+    Arranger a;
+    a.setStyle (&st);
+    Settings s;
+    a.setSettings (s);
+    const int block = 256;
+    const double bpm = st.tempo;
+    int lastSec = -2;
+    size_t step = 0;
+    std::vector<int> left;
+    for (int done = 0; done < (int) (seconds * sr); done += block)
+    {
+        const double t = done / sr;
+        while (step < script.size() && script[step].first <= t)
+        {
+            const size_t mark = sink.ev.size();
+            auto& cmd = script[step].second;
+            if (cmd[0] == -1)   // accordo: note della sinistra
+            {
+                for (int n : left) { const uint8_t off[3] = { 0x80, (uint8_t) n, 0 }; a.midiIn (off, 3, 0, sink); }
+                left.assign (cmd.begin() + 1, cmd.end());
+                for (int n : left) { const uint8_t on[3] = { 0x90, (uint8_t) n, 90 }; a.midiIn (on, 3, 0, sink); }
+            }
+            else a.command ((Cmd) cmd[0], 0, sink);
+            for (size_t i = mark; i < sink.ev.size(); ++i) sink.ev[i].sample += done;
+            ++step;
+        }
+        const size_t before = sink.ev.size();
+        a.run (0, block, sr, bpm, sink);
+        for (size_t i = before; i < sink.ev.size(); ++i) sink.ev[i].sample += done;
+        const auto stt = a.status();
+        if (verbose && stt.section != lastSec)
+        {
+            std::printf ("  %6.2fs  %-12s accordo %s\n", t, stt.section >= 0 ? secName (stt.section) : "FERMO", chordName (stt.chord).c_str());
+            lastSec = stt.section;
+        }
+    }
+    // spegne tutto e controlla le note appese
+    a.panic ((int) (seconds * sr), sink);
+    for (int n : left) { const uint8_t off[3] = { 0x80, (uint8_t) n, 0 }; a.midiIn (off, 3, 0, sink); }
+    int on[NumOutParts][128] = {};
+    int notes = 0;
+    for (auto& e : sink.ev)
+    {
+        const int hi = e.bytes[0] & 0xf0;
+        if (hi == 0x90) { ++on[e.part][e.bytes[1]]; ++notes; }
+        if (hi == 0x80) --on[e.part][e.bytes[1]];
+    }
+    int stuck = 0;
+    for (auto& p : on) for (int v : p) if (v != 0) ++stuck;
+    CHECK (stuck == 0, "%s: %d note non spente", st.name.c_str(), stuck);
+    std::printf ("  %d note suonate, note appese: %d\n", notes, stuck);
+}
+
+std::vector<std::pair<double, std::vector<int>>> demoScript (const Style& st)
+{
+    const double bar = st.beatsPerBar() * 60.0 / st.tempo;
+    std::vector<std::pair<double, std::vector<int>>> s;
+    s.push_back ({ 0.0, { (int) Cmd::Intro1 } });
+    s.push_back ({ 0.0, { (int) Cmd::SyncStart } });
+    const std::vector<std::vector<int>> prog = { { -1, 48, 52, 55 }, { -1, 45, 48, 52 }, { -1, 41, 45, 48 }, { -1, 43, 47, 50, 53 } };
+    double t = 0.05;
+    s.push_back ({ t, prog[0] });
+    t = st.secs[Intro1].length / st.beatsPerBar() * bar + 0.01;   // fine dell'intro
+    int k = 0;
+    const Cmd vars[] = { Cmd::VarA, Cmd::VarB, Cmd::VarC, Cmd::VarD };
+    for (int round = 0; round < 4; ++round)
+    {
+        for (int c = 0; c < 4; ++c) { s.push_back ({ t + (c * 2) * bar - 0.02, prog[(size_t) ((c + k) % 4)] }); }
+        if (round < 3) s.push_back ({ t + 7.25 * bar, { (int) vars[round + 1] } });
+        t += 8 * bar;
+    }
+    s.push_back ({ t - 0.6 * bar, { (int) Cmd::Ending1 } });
+    s.push_back ({ t, prog[0] });
+    return s;
+}
+
+void writeWav (const char* path, const std::vector<float>& L, const std::vector<float>& R, int sr)
+{
+    std::ofstream f (path, std::ios::binary);
+    const uint32_t n = (uint32_t) L.size(), bytes = n * 4;
+    auto u32 = [&] (uint32_t v) { f.write ((const char*) &v, 4); };
+    auto u16 = [&] (uint16_t v) { f.write ((const char*) &v, 2); };
+    f.write ("RIFF", 4); u32 (36 + bytes); f.write ("WAVEfmt ", 8); u32 (16); u16 (1); u16 (2); u32 ((uint32_t) sr); u32 ((uint32_t) sr * 4); u16 (4); u16 (16);
+    f.write ("data", 4); u32 (bytes);
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const int16_t l = (int16_t) std::clamp (L[i] * 32767.f, -32768.f, 32767.f), r = (int16_t) std::clamp (R[i] * 32767.f, -32768.f, 32767.f);
+        f.write ((const char*) &l, 2); f.write ((const char*) &r, 2);
+    }
+}
+}
+
+int main (int argc, char** argv)
+{
+    if (argc >= 2 && std::strcmp (argv[1], "check") == 0) { checks(); return failures ? 1 : 0; }
+    if (argc >= 3 && std::strcmp (argv[1], "style") == 0)
+    {
+        Style st;
+        if (! loadFile (argv[2], st)) return 1;
+        std::printf ("%s  formato %s  tempo %.1f  %d/%d\n", st.name.c_str(), st.format.c_str(), st.tempo, st.sigNum, st.sigDen);
+        for (int s = 0; s < NumSecs; ++s)
+            if (st.has (s))
+            {
+                int n = 0;
+                for (auto& p : st.secs[(size_t) s].parts) n += (int) p.notes.size();
+                const auto& r = st.secs[(size_t) s].rules[Bass];
+                std::printf ("  %-12s %5.1f quarti  %4d note  basso NTR %d NTT %d limiti %d-%d\n", secName (s), st.secs[(size_t) s].length, n, (int) r.ntr, (int) r.ntt, r.lo, r.hi);
+            }
+        for (auto& w : st.warnings) std::printf ("  avviso: %s\n", w.c_str());
+        Sink sink;
+        playStyle (st, sink, 44100, demoScript (st), 60, true);
+        return failures ? 1 : 0;
+    }
+    if (argc >= 4 && std::strcmp (argv[1], "demo") == 0)
+    {
+        Style st;
+        if (! loadFile (argv[2], st)) return 1;
+        const int sr = 44100;
+        Sink sink;
+        const auto script = demoScript (st);
+        const double seconds = script.back().first + 6;
+        playStyle (st, sink, sr, script, seconds, false);
+        std::stable_sort (sink.ev.begin(), sink.ev.end(), [] (const OutEvent& a, const OutEvent& b) { return a.sample < b.sample; });
+        TestSounds snd;
+        snd.prepare (sr);
+        std::vector<float> L ((size_t) (seconds * sr) + 1, 0.f), R (L.size(), 0.f);
+        size_t e = 0;
+        int pos = 0;
+        while (pos < (int) L.size())
+        {
+            const int next = e < sink.ev.size() ? std::min ((int) L.size(), sink.ev[e].sample) : (int) L.size();
+            if (next > pos) { snd.render (L.data() + pos, R.data() + pos, next - pos); pos = next; }
+            while (e < sink.ev.size() && sink.ev[e].sample <= pos) { snd.handle (sink.ev[e].part, sink.ev[e].bytes, sink.ev[e].size); ++e; }
+            if (e >= sink.ev.size() && pos < (int) L.size()) { snd.render (L.data() + pos, R.data() + pos, (int) L.size() - pos); pos = (int) L.size(); }
+        }
+        float peak = 0;
+        double sum = 0;
+        for (size_t i = 0; i < L.size(); ++i) { peak = std::max ({ peak, std::abs (L[i]), std::abs (R[i]) }); sum += L[i] * L[i]; }
+        std::printf ("demo %s: %.1f s, picco %.2f, RMS %.3f\n", argv[3], seconds, peak, std::sqrt (sum / L.size()));
+        writeWav (argv[3], L, R, sr);
+        return failures ? 1 : 0;
+    }
+    std::printf ("uso: arranger_test check | style <file> | demo <file> <out.wav>\n");
+    return 2;
+}

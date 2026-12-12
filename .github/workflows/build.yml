@@ -1,0 +1,142 @@
+# Compila MBStudio91 Bellafrate Arranger su GitHub a ogni aggiornamento del ramo main:
+#  - Mac: VST3 + AU + app, binario universale (Apple Silicon e Intel), firma ad hoc, controllo con pluginval
+#  - Windows: VST3 + app (x64)
+# I file pronti vengono pubblicati nella pagina "Releases" del repository: non serve scaricare i sorgenti.
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    name: macOS universale
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configura
+        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Compila
+        run: cmake --build build --config Release --target BellafrateArranger_VST3 BellafrateArranger_AU BellafrateArranger_Standalone -- -quiet
+      - name: Firma ad hoc e comprimi
+        run: |
+          cd "build/BellafrateArranger_artefacts/Release"
+          codesign --force --deep -s - "VST3/BellafrateArranger.vst3"
+          codesign --force --deep -s - "AU/BellafrateArranger.component"
+          codesign --force --deep -s - "Standalone/BellafrateArranger.app"
+          ditto -c -k --keepParent "VST3/BellafrateArranger.vst3"      "BellafrateArranger-VST3-mac.zip"
+          ditto -c -k --keepParent "AU/BellafrateArranger.component"   "BellafrateArranger-AU-mac.zip"
+          ditto -c -k --keepParent "Standalone/BellafrateArranger.app" "BellafrateArranger-App-mac.zip"
+      - name: Controllo con pluginval
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          unzip -q pv.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --skip-gui-tests "build/BellafrateArranger_artefacts/Release/VST3/BellafrateArranger.vst3"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: build/BellafrateArranger_artefacts/Release/*.zip
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configura
+        run: cmake -S . -B build -A x64
+      - name: Compila
+        run: cmake --build build --config Release --target BellafrateArranger_VST3 BellafrateArranger_Standalone
+      - name: Comprimi
+        shell: pwsh
+        run: |
+          $r = "build/BellafrateArranger_artefacts/Release"
+          Compress-Archive -Path "$r/VST3/BellafrateArranger.vst3" -DestinationPath "BellafrateArranger-VST3-win.zip"
+          Compress-Archive -Path "$r/Standalone/BellafrateArranger.exe" -DestinationPath "BellafrateArranger-App-win.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: "*.zip"
+
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dipendenze
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev xvfb
+      - name: Configura e compila
+        run: |
+          # gli header di FreeType servono gia' in configurazione (juceaide si compila li')
+          export CPATH=/usr/include/freetype2
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target BellafrateArranger_VST3 BellafrateArranger_Standalone arranger_test
+      - name: Prove del motore (accordi, trasposizioni, stili, note appese)
+        run: |
+          ./build/arranger_test check
+          for f in Assets/styles/*.mid; do ./build/arranger_test style "$f"; done
+      - name: Controllo con pluginval
+        # pluginval su Linux a volte si ferma nel proprio RunLoop VST3: il controllo vero e' quello del Mac
+        continue-on-error: true
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          unzip -q pv.zip
+          xvfb-run -a ./pluginval --strictness-level 10 --validate-in-process --skip-gui-tests "build/BellafrateArranger_artefacts/Release/VST3/BellafrateArranger.vst3"
+      - name: Comprimi
+        run: |
+          cd build/BellafrateArranger_artefacts/Release
+          zip -qr "$GITHUB_WORKSPACE/BellafrateArranger-VST3-linux.zip" "VST3/BellafrateArranger.vst3"
+          zip -qj "$GITHUB_WORKSPACE/BellafrateArranger-App-linux.zip" "Standalone/BellafrateArranger"
+          cd "$GITHUB_WORKSPACE" && zip -qj "BellafrateArranger-Stili-MBStudio91.zip" Assets/styles/*.mid docs/FORMATO-STILI.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: "BellafrateArranger-*.zip"
+
+  release:
+    name: Pubblica in Releases
+    # pubblica cio' che e' riuscito: basta che il Mac sia andato a buon fine
+    if: always() && github.ref == 'refs/heads/main' && needs.mac.result == 'success'
+    needs: [mac, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          name: MBStudio91 Bellafrate Arranger 0.1.${{ github.run_number }}
+          body: |
+            Compilato automaticamente da GitHub dal commit ${{ github.sha }}.
+
+            **Mac** (Apple Silicon e Intel, macOS 11 o successivo)
+            - BellafrateArranger-VST3-mac.zip: estrai e copia in ~/Library/Audio/Plug-Ins/VST3/
+            - BellafrateArranger-AU-mac.zip: estrai e copia in ~/Library/Audio/Plug-Ins/Components/
+            - BellafrateArranger-App-mac.zip: versione autonoma, va in Applicazioni
+            Il plugin non è firmato da Apple: dopo averlo copiato, nel Terminale
+            `xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/"BellafrateArranger.vst3" ~/Library/Audio/Plug-Ins/Components/"BellafrateArranger.component" /Applications/"BellafrateArranger.app"`
+
+            **Stili**
+            - BellafrateArranger-Stili-MBStudio91.zip: gli stili di fabbrica in MIDI, da aprire e modificare in una DAW
+            Gli stili che metti in Documenti/MBStudio91/BellafrateArranger/Stili compaiono nell'elenco (anche .sty Yamaha).
+
+            **Windows** (64 bit)
+            - BellafrateArranger-VST3-win.zip: estrai e copia la cartella "BellafrateArranger.vst3" in C:\Program Files\Common Files\VST3\
+            - BellafrateArranger-App-win.zip: versione autonoma (BellafrateArranger.exe)
+
+            **Linux** (64 bit)
+            - BellafrateArranger-VST3-linux.zip: estrai in ~/.vst3/
+            - BellafrateArranger-App-linux.zip: versione autonoma
+          files: dist/*.zip
+          fail_on_unmatched_files: false

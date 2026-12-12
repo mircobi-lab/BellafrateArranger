@@ -1,0 +1,57 @@
+# MBStudio91 Bellafrate Arranger
+
+Arranger in stile Ketron per suonare con le basi: suoni gli accordi con la sinistra e l'accompagnamento li segue, con Intro, Arranger A-D, Fill, Break ed Ending.
+VST3, AU e app autonoma per Mac (Intel e Apple Silicon), Windows e Linux.
+
+## Scaricare
+
+Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **Releases** del repository, con le istruzioni di installazione.
+
+## Cosa fa adesso (fase 1)
+
+- Accompagnamento automatico su otto parti: batteria, percussioni, basso, accordi 1 e 2, pad, frase 1 e 2.
+- Riconoscimento degli accordi FINGERED (21 tipi, rivolti compresi: DO/MI) e SINGLE FINGER.
+- Accordi dalla sinistra del punto di split oppure da un canale MIDI (le zone di una tastiera come la Yamaha CK).
+- Intro 1-3, Arranger A-D, Fill con AUTO FILL, Break, Ending 1-3, SYNC START, TAP TEMPO, TEMPO LOCK, tempo dalla DAW.
+- MEMORIA dell'accordo, BASSO RIVOLTATO, SINISTRA SUONA, TRANSPOSE.
+- Stili di fabbrica originali: POP 8, VALZER LISCIO, POLKA, SLOW ROCK.
+- Legge gli stili Yamaha .sty (SFF1 e SFF2) con le loro regole di trasposizione.
+- Uscita MIDI di ogni parte sul suo canale (si cambiano con CANALI MIDI) e suoni interni di prova.
+- Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
+
+## Usarlo
+
+**Stili.** Quelli che metti in `Documenti/MBStudio91/BellafrateArranger/Stili` compaiono nell'elenco. CARICA apre un file qualsiasi.
+Come scrivere uno stile: [docs/FORMATO-STILI.md](docs/FORMATO-STILI.md).
+
+**Comandi.** Premi START / STOP, oppure SYNC START e poi un accordo. Le lettere A-D cambiano variazione: con AUTO FILL acceso passano dal fill.
+Ogni comando si può assegnare a un pulsante o a un pedale del controller: clic destro sul tasto, MIDI LEARN, poi premi il pulsante.
+Per i pulsanti conviene il modo "momentaneo".
+
+**Ableton Live.** Il plugin suona con i suoni interni sulla sua traccia. Ableton però unisce sul canale 1 tutto il MIDI che esce da un plugin, quindi non si possono mandare le otto parti a otto tracce attraverso il plugin.
+Per suonare le parti con altri strumenti usa l'app autonoma: nelle impostazioni audio scegli come uscita MIDI una porta IAC del Mac, poi in Ableton crea una traccia per ogni parte, con ingresso dalla porta IAC sul canale di quella parte.
+
+**Yamaha CK61/CK88.** La CK non carica stili, ma va bene come tastiera di comando. Imposta sulla CK due zone su canali diversi, la sinistra sul canale degli accordi, e in ACCORDI DA scegli quel canale.
+
+## Fasi
+
+1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
+2. Suoni interni veri: motore SoundFont GM/XG (da Campione), un suono per parte, interno o MIDI fuori.
+3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
+4. Player di basi: MIDI e karaoke (.kar), MP3/WAV con tempo e tonalità, playlist, testi.
+5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.
+6. Integrazione con MBStudio91 Stage.
+
+## Compilare da sé (non serve)
+
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+Il motore e i test non hanno bisogno di JUCE: `cmake -S . -B build -DBFA_ENGINE_ONLY=ON`, poi `build/arranger_test check`.
+
+## Licenza
+
+GPL v3. Font del kit MBStudioUI (Bebas Neue, Antonio) con licenza SIL OFL nella cartella `MBStudioUI/fonts`.
+Gli stili di fabbrica sono originali MBStudio91.

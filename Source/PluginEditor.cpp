@@ -1,0 +1,471 @@
+#include "PluginEditor.h"
+#include "MBStudioAccess.h"
+
+namespace ui = mbstudio::ui;
+namespace C = mbstudio::ui::colours;
+using namespace bfa;
+
+namespace
+{
+constexpr int W = 1280, H = 820;
+const char* ledGreen = "ff3ee05c";
+const char* ledAmber = "ffffb020";
+const char* stripNames[NumOutParts] = { "PERC", "BATTERIA", "BASSO", "ACC 1", "ACC 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
+// ordine nel mixer: batteria prima delle percussioni, come sugli arranger
+const int stripOrder[NumOutParts] = { Drum, Perc, Bass, Acc1, Acc2, Pad, Phr1, Phr2, Right, Lower };
+
+class ChannelPanel : public juce::Component
+{
+public:
+    explicit ChannelPanel (juce::AudioProcessorValueTreeState& s)
+    {
+        for (int i = 0; i < NumOutParts; ++i)
+        {
+            const int p = stripOrder[i];
+            auto* c = boxes.add (new juce::ComboBox());
+            for (int ch = 1; ch <= 16; ++ch) c->addItem (juce::String (ch), ch);
+            addAndMakeVisible (c);
+            att.add (new juce::AudioProcessorValueTreeState::ComboBoxAttachment (s, partParam ("ch", p), *c));
+            names.add (stripNames[i]);
+        }
+        setSize (300, 34 + NumOutParts * 30);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        ui::paintChassis (g, getLocalBounds());
+        ui::paintChip (g, { 10.f, 8.f, 150.f, 18.f }, "CANALI DI USCITA");
+        for (int i = 0; i < names.size(); ++i)
+            ui::paintPrinted (g, { 12.f, 34.f + i * 30.f, 150.f, 26.f }, names[i], 15.f);
+    }
+    void resized() override
+    {
+        for (int i = 0; i < boxes.size(); ++i) boxes[i]->setBounds (170, 34 + i * 30, 110, 26);
+    }
+private:
+    juce::OwnedArray<juce::ComboBox> boxes;
+    juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
+    juce::StringArray names;
+};
+}
+
+BellafrateEditor::ArrButton& BellafrateEditor::arr (const char* text, Cmd cmd, int sec, const char* paramId)
+{
+    auto* a = arrButtons.add (new ArrButton());
+    a->b.setButtonText (text);
+    a->cmd = cmd;
+    a->sec = sec;
+    a->b.getProperties().set ("led", true);
+    a->b.getProperties().set ("ledColour", ledGreen);
+    a->b.setTitle (text);
+    a->b.onClick = [this, cmd] { proc.sendCommand (cmd); };
+    mbstudio::midi::tag (a->b, paramId);          // clic destro: MIDI Learn sul comando
+    addAndMakeVisible (a->b);
+    return *a;
+}
+
+BellafrateEditor::Knob& BellafrateEditor::knob (const char* id, const char* label)
+{
+    auto* k = knobs.add (new Knob());
+    k->label = label;
+    k->s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
+    k->a = ui::attach<APVTS::SliderAttachment> (proc.params, id, k->s);
+    mbstudio::midi::tag (k->s, id);
+    addAndMakeVisible (k->s);
+    return *k;
+}
+
+BellafrateEditor::Toggle& BellafrateEditor::toggle (const char* id, const char* text, const char* led)
+{
+    auto* t = toggles.add (new Toggle());
+    t->b.setButtonText (text);
+    t->b.setClickingTogglesState (true);
+    t->b.getProperties().set ("ledColour", led);
+    t->a = ui::attach<APVTS::ButtonAttachment> (proc.params, id, t->b);
+    mbstudio::midi::tag (t->b, id);
+    addAndMakeVisible (t->b);
+    return *t;
+}
+
+BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
+    : AudioProcessorEditor (p), proc (p), keyboard (p.keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard)
+{
+    setLookAndFeel (&lnf);
+
+    addAndMakeVisible (styleBox);
+    styleBox.setTitle ("Stile");
+    styleBox.onChange = [this] { const int id = styleBox.getSelectedId(); if (id > 0 && id - 1 != proc.currentStyle()) { proc.selectStyle (id - 1); repaint(); } };
+    for (auto* b : { &loadButton, &folderButton, &channelsButton, &panicButton, &tapButton }) addAndMakeVisible (*b);
+    loadButton.setTooltip ("Carica uno stile: file MIDI MBStudio91 o stile Yamaha (.sty .prs .sst .bcs)");
+    folderButton.setTooltip ("Apre la cartella degli stili: quelli che metti qui compaiono nell'elenco");
+    loadButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Carica uno stile", userStyleFolder(), "*.mid;*.midi;*.sty;*.prs;*.sst;*.bcs");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            const auto err = proc.addStyleFile (f);
+            message = err.isEmpty() ? juce::String ("STILE CARICATO: ") + ui::upper (f.getFileNameWithoutExtension())
+                                    : juce::String ("NON CARICATO: ") + ui::upper (err);
+            messageTicks = 120;
+            refreshStyles();
+            repaint();
+        });
+    };
+    folderButton.onClick = [this] { proc.rescanUserFolder(); refreshStyles(); userStyleFolder().revealToUser(); };
+    channelsButton.onClick = [this] { showChannels(); };
+    panicButton.getProperties().set ("led", true);
+    panicButton.getProperties().set ("ledColour", "ffff3b30");
+    panicButton.onClick = [this] { proc.requestPanic(); proc.keyboardState.allNotesOff (0); panicFlash = 15; };
+    tapButton.onClick = [this] { proc.sendCommand (Cmd::TempoTap); };
+    mbstudio::midi::tag (tapButton, "tap");
+    addAndMakeVisible (midiButtons);
+
+    knob ("tempo", "TEMPO");
+    knob ("transpose", "TRANSPOSE");
+    knob ("split", "SPLIT");
+    knob ("master", "VOLUME");
+    toggle ("tempolock", "TEMPO LOCK", ledAmber);
+    toggle ("synchost", "TEMPO DAW", ledAmber);
+
+    arr ("INTRO 1", Cmd::Intro1, Intro1, "intro1"); arr ("INTRO 2", Cmd::Intro2, Intro2, "intro2"); arr ("INTRO 3", Cmd::Intro3, Intro3, "intro3");
+    arr ("A", Cmd::VarA, MainA, "vara"); arr ("B", Cmd::VarB, MainB, "varb"); arr ("C", Cmd::VarC, MainC, "varc"); arr ("D", Cmd::VarD, MainD, "vard");
+    arr ("FILL", Cmd::Fill, -2, "fill"); arr ("BREAK", Cmd::Break, Break, "break");
+    arr ("ENDING 1", Cmd::Ending1, Ending1, "ending1"); arr ("ENDING 2", Cmd::Ending2, Ending2, "ending2"); arr ("ENDING 3", Cmd::Ending3, Ending3, "ending3");
+    arr ("SYNC START", Cmd::SyncStart, -3, "syncstart");
+    arr ("START / STOP", Cmd::StartStop, -4, "startstop");
+
+    for (auto* item : { "FINGERED", "SINGLE FINGER" }) modeBox.addItem (item, modeBox.getNumItems() + 1);
+    chordChBox.addItem ("SPLIT", 1);
+    for (int c = 1; c <= 16; ++c) chordChBox.addItem ("CANALE " + juce::String (c), c + 1);
+    modeA = ui::attach<APVTS::ComboBoxAttachment> (proc.params, "chordmode", modeBox);
+    chordChA = ui::attach<APVTS::ComboBoxAttachment> (proc.params, "chordch", chordChBox);
+    chordChBox.setTooltip ("SPLIT: accordi dalla sinistra del punto di split. CANALE: accordi da una zona MIDI della tastiera (per esempio una Yamaha CK)");
+    addAndMakeVisible (modeBox);
+    addAndMakeVisible (chordChBox);
+    toggle ("memory", "MEMORIA");
+    toggle ("bassinv", "BASSO RIVOLTATO");
+    toggle ("lower", "SINISTRA SUONA");
+    toggle ("autofill", "AUTO FILL");
+    toggle ("internal", "SUONI INTERNI");
+    toggle ("midiout", "USCITA MIDI");
+
+    for (int i = 0; i < NumOutParts; ++i)
+    {
+        const int part = stripOrder[i];
+        auto* s = strips.add (new Strip());
+        s->fa = ui::attach<APVTS::SliderAttachment> (proc.params, partParam ("vol", part), s->fader);
+        mbstudio::midi::tag (s->fader, partParam ("vol", part));
+        addAndMakeVisible (s->fader);
+        if (part < NumParts)
+        {
+            s->mute.setClickingTogglesState (true);
+            s->mute.getProperties().set ("ledColour", "ffff3b30");
+            s->ma = ui::attach<APVTS::ButtonAttachment> (proc.params, partParam ("mute", part), s->mute);
+            mbstudio::midi::tag (s->mute, partParam ("mute", part));
+            addAndMakeVisible (s->mute);
+        }
+    }
+
+    keyboard.setAvailableRange (24, 96);
+    keyboard.setOctaveForMiddleC (4);
+    keyboard.setScrollButtonWidth (22);
+    keyboard.setColour (juce::MidiKeyboardComponent::keyDownOverlayColourId, C::ledGreen.withAlpha (0.6f));
+    keyboard.setColour (juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, C::ledBlue.withAlpha (0.25f));
+    addAndMakeVisible (keyboard);
+
+    addAndMakeVisible (midiOverlay);
+    refreshStyles();
+    setSize (W, H);
+    ui::makeAccessible (*this);
+    ui::installStandaloneMenu ("https://github.com/mircobi-lab/BellafrateArranger#readme");
+    startTimerHz (30);
+}
+
+BellafrateEditor::~BellafrateEditor() { setLookAndFeel (nullptr); }
+
+void BellafrateEditor::refreshStyles()
+{
+    styleBox.clear (juce::dontSendNotification);
+    bool user = false;
+    styleBox.addSectionHeading ("MBSTUDIO91");
+    for (int i = 0; i < proc.numStyles(); ++i)
+    {
+        const auto& e = proc.styleEntry (i);
+        if (e.source != "MBSTUDIO91" && ! user) { styleBox.addSectionHeading ("STILI CARICATI"); user = true; }
+        const juce::String fmt = e.style->format == "MBSTUDIO91" ? juce::String() : juce::String ("  (") + e.style->format.c_str() + ")";
+        styleBox.addItem (ui::upper (e.name) + fmt, i + 1);
+    }
+    styleBox.setSelectedId (proc.currentStyle() + 1, juce::dontSendNotification);
+    lastStyleCount = proc.numStyles();
+}
+
+void BellafrateEditor::showChannels()
+{
+    auto panel = std::make_unique<ChannelPanel> (proc.params);
+    panel->setLookAndFeel (&lnf);
+    juce::CallOutBox::launchAsynchronously (std::move (panel), channelsButton.getScreenBounds(), nullptr);
+}
+
+void BellafrateEditor::timerCallback()
+{
+    ++blink;
+    const bool flash = (blink / 8) % 2 == 0;
+    auto& s = proc.shown;
+    const bool playing = s.playing.load();
+    const int sec = s.section.load(), pend = s.pending.load(), var = s.mainVar.load(), intro = s.introArmed.load();
+    for (auto* a : arrButtons)
+    {
+        bool lit = false;
+        const char* col = ledGreen;
+        if (isIntro (a->sec)) { lit = (playing && sec == a->sec) || (intro == a->sec && flash) || (pend == a->sec && flash); col = playing && sec == a->sec ? ledGreen : ledAmber; }
+        else if (isMain (a->sec))
+        {
+            if (pend == a->sec) { lit = flash; col = ledAmber; }
+            else { lit = var == a->sec; col = playing && sec == a->sec ? ledGreen : ledAmber; }
+            if (playing && isFill (sec) && var == a->sec) { lit = flash; col = ledGreen; }
+        }
+        else if (a->sec == -2) lit = playing && isFill (sec);
+        else if (a->sec == Break) lit = playing && sec == Break;
+        else if (isEnding (a->sec)) { lit = (playing && sec == a->sec) || (pend == a->sec && flash); col = sec == a->sec ? ledGreen : ledAmber; }
+        else if (a->sec == -3) { lit = s.syncArmed.load() && flash; col = ledAmber; }
+        else if (a->sec == -4) lit = playing && (s.beat.load() <= 1 || ! flash);
+        a->b.getProperties().set ("ledColour", col);
+        a->b.setToggleState (lit, juce::dontSendNotification);
+    }
+    if (panicFlash > 0) { --panicFlash; panicButton.setToggleState (panicFlash > 0, juce::dontSendNotification); }
+    if (messageTicks > 0 && --messageTicks == 0) repaint (display);
+
+    const double tap = s.tapBpm.load();
+    if (tap > 0 && std::abs (tap - lastTap) > 0.01)
+    {
+        lastTap = tap;
+        if (auto* t = proc.params.getParameter ("tempo")) t->setValueNotifyingHost (t->convertTo0to1 ((float) tap));
+    }
+
+    const int act = s.activity.exchange (0);
+    for (int i = 0; i < NumOutParts; ++i)
+    {
+        auto* st = strips[i];
+        st->level = (act & (1 << stripOrder[i])) ? 1.f : st->level * 0.82f;
+    }
+    if (proc.numStyles() != lastStyleCount || styleBox.getSelectedId() != proc.currentStyle() + 1) refreshStyles();
+
+    const int state = (playing ? 1 : 0) | (sec + 2) << 1 | (pend + 2) << 6 | (s.bar.load() & 255) << 11 | (s.beat.load() & 15) << 19
+                      | (s.chordValid.load() ? 1 : 0) << 23 | s.chordRoot.load() << 24 | (s.chordType.load() & 31) << 28;
+    if (state != lastState || s.chordBass.load() >= 0) { lastState = state; repaint (display); }
+    repaint (mixArea.withHeight (40));
+    repaint (tempoArea);
+}
+
+void BellafrateEditor::paintDisplay (juce::Graphics& g, juce::Rectangle<float> r)
+{
+    ui::paintRecess (g, r);
+    auto& s = proc.shown;
+    auto in = r.reduced (16, 10);
+
+    // accordo
+    auto left = in.removeFromLeft (230);
+    ui::paintPrinted (g, left.removeFromTop (18), "ACCORDO", 14.f, juce::Justification::centredLeft, C::printDim);
+    Chord c;
+    c.valid = s.chordValid.load(); c.root = s.chordRoot.load(); c.type = s.chordType.load(); c.bass = s.chordBass.load();
+    g.setColour (c.valid ? C::print : C::printDim);
+    g.setFont (ui::Fonts::thin (66.f));
+    g.drawFittedText (juce::String::fromUTF8 (chordName (c).c_str()), left.removeFromTop (78).toNearestInt(), juce::Justification::centredLeft, 1);
+    const int tr = juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load());
+    if (tr != 0) ui::paintPrinted (g, left.removeFromTop (20), juce::String ("TRANSPOSE ") + (tr > 0 ? "+" : "") + juce::String (tr), 14.f, juce::Justification::centredLeft, C::ledAmber);
+
+    in.removeFromLeft (10);
+    g.setColour (C::recessEdge);
+    g.drawVerticalLine ((int) in.getX(), in.getY() + 4, in.getBottom() - 4);
+    in.removeFromLeft (16);
+
+    // stile e sezioni
+    auto mid = in.removeFromLeft (370);
+    ui::paintPrinted (g, mid.removeFromTop (18), "STILE", 14.f, juce::Justification::centredLeft, C::printDim);
+    const auto& e = proc.styleEntry (juce::jlimit (0, proc.numStyles() - 1, proc.currentStyle()));
+    g.setColour (C::print);
+    g.setFont (ui::Fonts::display (34.f));
+    g.drawFittedText (ui::upper (e.name), mid.removeFromTop (40).toNearestInt(), juce::Justification::centredLeft, 1);
+    const auto* st = e.style.get();
+    const juce::String info = juce::String (st->sigNum) + "/" + juce::String (st->sigDen) + "   " + juce::String (juce::roundToInt (st->tempo)) + " BPM ORIGINALI   "
+                              + (st->format == "MBSTUDIO91" ? juce::String ("MBSTUDIO91") : juce::String ("YAMAHA ") + st->format.c_str());
+    ui::paintPrinted (g, mid.removeFromTop (20), info, 14.f, juce::Justification::centredLeft, C::printDim);
+    mid.removeFromTop (8);
+    const int sec = s.section.load(), pend = s.pending.load();
+    juce::String now = s.playing.load() ? juce::String (secName (sec)) : juce::String ("FERMO");
+    if (! s.playing.load() && s.syncArmed.load()) now = "SYNC START: SUONA UN ACCORDO";
+    else if (! s.playing.load() && s.introArmed.load() >= 0) now = juce::String ("PRONTA: ") + secName (s.introArmed.load());
+    g.setFont (ui::Fonts::display (26.f));
+    g.setColour (s.playing.load() ? C::ledGreen : C::print);
+    g.drawText (now, mid.removeFromTop (30), juce::Justification::centredLeft, true);
+    if (pend >= 0) ui::paintPrinted (g, mid.removeFromTop (20), juce::String ("PROSSIMA: ") + secName (pend), 15.f, juce::Justification::centredLeft, C::ledAmber);
+    if (messageTicks > 0) ui::paintPrinted (g, mid.removeFromTop (20), message, 14.f, juce::Justification::centredLeft, C::ledAmber);
+
+    // tempo e battuta
+    in.removeFromLeft (10);
+    g.setColour (C::recessEdge);
+    g.drawVerticalLine ((int) in.getX(), in.getY() + 4, in.getBottom() - 4);
+    in.removeFromLeft (16);
+    ui::paintPrinted (g, in.removeFromTop (18), s.playing.load() ? juce::String ("BATTUTA ") + juce::String (s.bar.load()) : juce::String ("TEMPO"), 14.f,
+                      juce::Justification::centredLeft, C::printDim);
+    g.setColour (C::print);
+    g.setFont (ui::Fonts::thin (60.f));
+    auto bpmRow = in.removeFromTop (66);
+    g.drawText (juce::String (juce::roundToInt (s.bpm.load())), bpmRow.removeFromLeft (110), juce::Justification::centredLeft, false);
+    ui::paintPrinted (g, bpmRow, "BPM", 16.f, juce::Justification::bottomLeft, C::printDim);
+    const int beats = juce::jlimit (1, 12, st->sigNum);
+    auto leds = in.removeFromTop (24);
+    for (int b = 1; b <= beats; ++b)
+    {
+        const bool lit = s.playing.load() && s.beat.load() == b;
+        ui::paintLed (g, { leds.getX() + 10.f + (b - 1) * 24.f, leds.getCentreY() }, 6.f, b == 1 ? C::ledRed : C::ledGreen, lit ? 1.f : 0.f);
+    }
+}
+
+void BellafrateEditor::paint (juce::Graphics& g)
+{
+    ui::paintChassis (g, getLocalBounds());
+    ui::paintBrand (g, brandArea.toFloat().withSizeKeepingCentre ((float) brandArea.getWidth(), 24.f), "BELLAFRATE ARRANGER");
+    ui::paintLogo (g, mixArea.toFloat().removeFromBottom (30).removeFromRight (180), false, ui::Imprint::debossed, juce::Justification::right);
+
+    auto chip = [&] (juce::Rectangle<int> area, const char* title)
+    {
+        ui::paintEngravedLine (g, { (float) area.getX(), (float) area.getY() - 6.f }, { (float) area.getRight(), (float) area.getY() - 6.f });
+        ui::paintChip (g, area.toFloat().withHeight (20).withWidth (juce::GlyphArrangement::getStringWidth (ui::Fonts::display (16.f), title) + 14.f), title);
+    };
+
+    paintDisplay (g, display.toFloat());
+
+    // etichette delle manopole
+    for (auto* k : knobs)
+        ui::paintPrinted (g, k->s.getBounds().toFloat().withHeight (18).translated (0, -20), k->label, 15.f, juce::Justification::centred);
+
+    chip (arrArea, "ARRANGER");
+    chip (setArea, "ACCORDI");
+    ui::paintPrinted (g, modeBox.getBounds().toFloat().translated (0, -20).withHeight (18), "RICONOSCIMENTO", 14.f, juce::Justification::centredLeft, C::printDim);
+    ui::paintPrinted (g, chordChBox.getBounds().toFloat().translated (0, -20).withHeight (18), "ACCORDI DA", 14.f, juce::Justification::centredLeft, C::printDim);
+    chip (soundArea, "SUONI");
+    if (proc.params.getRawParameterValue ("internal")->load() > 0.5f)
+        ui::paintPrinted (g, soundArea.toFloat().withTrimmedTop (92).withHeight (36),
+                          "SUONI INTERNI DI PROVA: NELLA FASE 2 ARRIVA IL MOTORE SOUNDFONT GM", 13.f, juce::Justification::topLeft, C::printDim);
+    chip (mixArea, "MIXER");
+
+    for (int i = 0; i < strips.size(); ++i)
+    {
+        auto* s = strips[i];
+        const auto fb = s->fader.getBounds().toFloat();
+        ui::paintPrinted (g, { fb.getX() - 10, (float) mixArea.getY() + 26, fb.getWidth() + 20, 18 }, stripNames[i], 15.f, juce::Justification::centred);
+        ui::paintLed (g, { fb.getCentreX(), (float) mixArea.getY() + 52 }, 4.f, stripOrder[i] >= NumParts ? C::ledBlue : C::ledGreen, s->level);
+    }
+    if (strips.size() > 8)
+    {
+        const float x = (strips[7]->fader.getBounds().getRight() + strips[8]->fader.getBounds().getX()) * 0.5f;
+        ui::paintEngravedLine (g, { x, (float) mixArea.getY() + 30 }, { x, (float) mixArea.getBottom() - 4 });
+    }
+
+    // zone della tastiera
+    const int split = juce::roundToInt (proc.params.getRawParameterValue ("split")->load());
+    const bool byChannel = juce::roundToInt (proc.params.getRawParameterValue ("chordch")->load()) > 0;
+    auto strip = keysArea.removeFromTop (22).toFloat();
+    if (byChannel)
+        ui::paintPrinted (g, strip, "ACCORDI DAL CANALE MIDI SCELTO: TUTTA LA TASTIERA SUONA LA DESTRA", 14.f, juce::Justification::centredLeft, C::printDim);
+    else
+    {
+        const float sx = (float) keyboard.getX() + keyboard.getKeyStartPosition (juce::jlimit (24, 96, split));
+        g.setColour (C::ledAmber);
+        g.fillRect (sx - 1.f, strip.getY() + 2, 2.f, strip.getHeight() + 2);
+        ui::paintPrinted (g, strip.withRight (sx - 8), "ACCORDI", 14.f, juce::Justification::centredRight, C::printDim);
+        ui::paintPrinted (g, strip.withLeft (sx + 8), "MELODIA", 14.f, juce::Justification::centredLeft, C::printDim);
+    }
+}
+
+void BellafrateEditor::resized()
+{
+    auto r = getLocalBounds().reduced (16, 10);
+    header = r.removeFromTop (52);
+    {
+        auto h = header;
+        panicButton.setBounds (h.removeFromRight (88).withSizeKeepingCentre (88, 30)); h.removeFromRight (10);
+        midiButtons.setBounds (h.removeFromRight (210).withSizeKeepingCentre (210, 30)); h.removeFromRight (16);
+        folderButton.setBounds (h.removeFromRight (100).withSizeKeepingCentre (100, 30)); h.removeFromRight (6);
+        loadButton.setBounds (h.removeFromRight (90).withSizeKeepingCentre (90, 30)); h.removeFromRight (8);
+        styleBox.setBounds (h.removeFromRight (270).withSizeKeepingCentre (270, 30));
+        brandArea = h.withTrimmedRight (12);
+    }
+    r.removeFromTop (10);
+
+    auto top = r.removeFromTop (170);
+    display = top.removeFromLeft (790);
+    top.removeFromLeft (18);
+    tempoArea = top;
+    {
+        auto k = top.withTrimmedTop (22);
+        for (int i = 0; i < knobs.size(); ++i) knobs[i]->s.setBounds (k.removeFromLeft (96).removeFromTop (106).reduced (6, 0));
+        auto row = top.withTrimmedTop (136).withHeight (30);
+        tapButton.setBounds (row.removeFromLeft (80)); row.removeFromLeft (8);
+        toggles[0]->b.setBounds (row.removeFromLeft (140)); row.removeFromLeft (8);
+        toggles[1]->b.setBounds (row.removeFromLeft (130));
+    }
+    r.removeFromTop (22);
+
+    arrArea = r.removeFromTop (100);
+    {
+        auto a = arrArea.withTrimmedTop (28);
+        const int bh = 58;
+        auto place = [&] (int idx, int w) { arrButtons[idx]->b.setBounds (a.removeFromLeft (w).withHeight (bh)); a.removeFromLeft (6); };
+        for (int i = 0; i < 3; ++i) place (i, 80);
+        a.removeFromLeft (14);
+        for (int i = 3; i < 7; ++i) place (i, 60);
+        a.removeFromLeft (14);
+        place (7, 72); place (8, 78);
+        a.removeFromLeft (14);
+        for (int i = 9; i < 12; ++i) place (i, 88);
+        a.removeFromLeft (14);
+        place (12, 104);
+        arrButtons[13]->b.setBounds (a.withHeight (bh));
+    }
+    r.removeFromTop (22);
+
+    auto row = r.removeFromTop (96);
+    setArea = row.removeFromLeft (820);
+    {
+        auto s = setArea.withTrimmedTop (48);
+        modeBox.setBounds (s.removeFromLeft (140).withHeight (30)); s.removeFromLeft (8);
+        chordChBox.setBounds (s.removeFromLeft (128).withHeight (30)); s.removeFromLeft (14);
+        const int w[] = { 0, 0, 100, 150, 140, 104 };
+        for (int i = 2; i < 6; ++i) { toggles[i]->b.setBounds (s.removeFromLeft (w[i]).withHeight (30)); s.removeFromLeft (6); }
+    }
+    row.removeFromLeft (18);
+    soundArea = row;
+    {
+        auto s = soundArea.withTrimmedTop (48);
+        toggles[6]->b.setBounds (s.removeFromLeft (140).withHeight (30)); s.removeFromLeft (6);
+        toggles[7]->b.setBounds (s.removeFromLeft (124).withHeight (30)); s.removeFromLeft (6);
+        channelsButton.setBounds (s.removeFromLeft (128).withHeight (30));
+    }
+    r.removeFromTop (18);
+
+    keysArea = r.removeFromBottom (96);
+    keyboard.setBounds (keysArea.withTrimmedTop (22).withTrimmedBottom (4));
+    keyboard.setKeyWidth ((float) (keyboard.getWidth() - 44) / 43.f);
+    r.removeFromBottom (8);
+
+    mixArea = r;
+    {
+        auto m = mixArea.withTrimmedTop (60);
+        const int w = 76;
+        for (int i = 0; i < strips.size(); ++i)
+        {
+            if (i == 8) m.removeFromLeft (30);
+            auto col = m.removeFromLeft (w);
+            m.removeFromLeft (14);
+            auto* s = strips[i];
+            if (stripOrder[i] < NumParts) s->mute.setBounds (col.removeFromBottom (28).reduced (2, 0));
+            else col.removeFromBottom (28);
+            col.removeFromBottom (6);
+            s->fader.setBounds (col.withSizeKeepingCentre (40, col.getHeight()));
+        }
+    }
+    midiOverlay.setBounds (getLocalBounds());
+}
