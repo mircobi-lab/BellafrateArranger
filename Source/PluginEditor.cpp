@@ -7,7 +7,7 @@ using namespace bfa;
 
 namespace
 {
-constexpr int W = 1280, H = 820;
+constexpr int W = 1280, H = 870;
 const char* ledGreen = "ff3ee05c";
 const char* ledAmber = "ffffb020";
 const char* stripNames[NumOutParts] = { "PERC", "BATTERIA", "BASSO", "ACC 1", "ACC 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
@@ -149,6 +149,32 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     toggle ("autofill", "AUTO FILL");
     toggle ("internal", "SUONI INTERNI");
     toggle ("midiout", "USCITA MIDI");
+
+    for (auto* box : { &rightBox, &lowerBox })
+    {
+        for (int i = 0; i < 128; ++i)
+            box->addItem (juce::String (i + 1).paddedLeft ('0', 3) + " " + ui::upper (juce::String::fromUTF8 (GmSynth::gmName (i))), i + 1);
+        addAndMakeVisible (*box);
+    }
+    rightA = ui::attach<APVTS::ComboBoxAttachment> (proc.params, "rightvoice", rightBox);
+    lowerA = ui::attach<APVTS::ComboBoxAttachment> (proc.params, "lowervoice", lowerBox);
+    mbstudio::midi::tag (rightBox, "rightvoice");
+    mbstudio::midi::tag (lowerBox, "lowervoice");
+    addAndMakeVisible (soundFontButton);
+    soundFontButton.setTooltip ("Carica un SoundFont GM/GS/XG (.sf2). Quelli nella cartella Documenti/MBStudio91/BellafrateArranger/Suoni partono da soli");
+    soundFontButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Carica un SoundFont", userStyleFolder().getParentDirectory().getChildFile ("Suoni"), "*.sf2");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile()) return;
+            const auto err = proc.loadSoundFont (f);
+            message = err.isEmpty() ? juce::String ("SOUNDFONT: ") + ui::upper (f.getFileNameWithoutExtension()) : juce::String ("SOUNDFONT NON CARICATO: ") + ui::upper (err);
+            messageTicks = 150;
+            repaint();
+        });
+    };
 
     for (int i = 0; i < NumOutParts; ++i)
     {
@@ -346,9 +372,14 @@ void BellafrateEditor::paint (juce::Graphics& g)
     ui::paintPrinted (g, modeBox.getBounds().toFloat().translated (0, -20).withHeight (18), "RICONOSCIMENTO", 14.f, juce::Justification::centredLeft, C::printDim);
     ui::paintPrinted (g, chordChBox.getBounds().toFloat().translated (0, -20).withHeight (18), "ACCORDI DA", 14.f, juce::Justification::centredLeft, C::printDim);
     chip (soundArea, "SUONI");
-    if (proc.params.getRawParameterValue ("internal")->load() > 0.5f)
-        ui::paintPrinted (g, soundArea.toFloat().withTrimmedTop (92).withHeight (36),
-                          "SUONI INTERNI DI PROVA: NELLA FASE 2 ARRIVA IL MOTORE SOUNDFONT GM", 13.f, juce::Justification::topLeft, C::printDim);
+    ui::paintPrinted (g, rightBox.getBounds().toFloat().translated (0, -20).withHeight (18), "SUONO DESTRA", 14.f, juce::Justification::centredLeft, C::printDim);
+    ui::paintPrinted (g, lowerBox.getBounds().toFloat().translated (0, -20).withHeight (18), "SUONO SINISTRA", 14.f, juce::Justification::centredLeft, C::printDim);
+    {
+        const auto sf = proc.soundFontName();
+        ui::paintPrinted (g, soundArea.toFloat().withTrimmedTop (122).withHeight (18),
+                          sf.isEmpty() ? juce::String ("NESSUN SOUNDFONT: SUONI DI PROVA. CARICA UN .SF2 CON SOUNDFONT")
+                                       : juce::String ("SOUNDFONT: ") + ui::upper (sf), 14.f, juce::Justification::centredLeft, sf.isEmpty() ? C::ledAmber : C::printDim);
+    }
     chip (mixArea, "MIXER");
 
     for (int i = 0; i < strips.size(); ++i)
@@ -427,10 +458,11 @@ void BellafrateEditor::resized()
     }
     r.removeFromTop (22);
 
-    auto row = r.removeFromTop (96);
+    auto row = r.removeFromTop (140);
     setArea = row.removeFromLeft (820);
     {
         auto s = setArea.withTrimmedTop (48);
+        s.setHeight (30);
         modeBox.setBounds (s.removeFromLeft (140).withHeight (30)); s.removeFromLeft (8);
         chordChBox.setBounds (s.removeFromLeft (128).withHeight (30)); s.removeFromLeft (14);
         const int w[] = { 0, 0, 100, 150, 140, 104 };
@@ -439,10 +471,14 @@ void BellafrateEditor::resized()
     row.removeFromLeft (18);
     soundArea = row;
     {
-        auto s = soundArea.withTrimmedTop (48);
+        auto s = soundArea.withTrimmedTop (28);
         toggles[6]->b.setBounds (s.removeFromLeft (140).withHeight (30)); s.removeFromLeft (6);
         toggles[7]->b.setBounds (s.removeFromLeft (124).withHeight (30)); s.removeFromLeft (6);
         channelsButton.setBounds (s.removeFromLeft (128).withHeight (30));
+        auto s2 = soundArea.withTrimmedTop (86).withHeight (30);
+        rightBox.setBounds (s2.removeFromLeft (150)); s2.removeFromLeft (8);
+        lowerBox.setBounds (s2.removeFromLeft (150)); s2.removeFromLeft (8);
+        soundFontButton.setBounds (s2);
     }
     r.removeFromTop (18);
 

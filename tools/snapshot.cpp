@@ -18,6 +18,7 @@ int main (int argc, char** argv)
     proc.sendCommand (bfa::Cmd::StartStop);
     for (int n : { 45, 48, 52, 55 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
     midi.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 0);
+    if (std::getenv ("BFA_MASTER")) if (auto* m = proc.params.getParameter ("master")) m->setValueNotifyingHost ((float) std::atof (std::getenv ("BFA_MASTER")));
     float pk = 0;
     int outEvents = 0;
     for (int i = 0; i < 300; ++i)
@@ -28,7 +29,7 @@ int main (int argc, char** argv)
         midi.clear();
         pk = juce::jmax (pk, buf.getMagnitude (0, block));
     }
-    std::printf ("picco %.3f, eventi MIDI in uscita %d\n", pk, outEvents);
+    std::printf ("picco %.3f, eventi MIDI in uscita %d, soundfont %s\n", pk, outEvents, proc.soundFontName().toRawUTF8());
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "pannello.png"));

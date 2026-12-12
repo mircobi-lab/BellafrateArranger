@@ -16,10 +16,14 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - MEMORIA dell'accordo, BASSO RIVOLTATO, SINISTRA SUONA, TRANSPOSE.
 - Stili di fabbrica originali: POP 8, VALZER LISCIO, POLKA, SLOW ROCK.
 - Legge gli stili Yamaha .sty (SFF1 e SFF2) con le loro regole di trasposizione.
-- Uscita MIDI di ogni parte sul suo canale (si cambiano con CANALI MIDI) e suoni interni di prova.
+- Suoni GM/GS/XG con FluidSynth: dentro il pacchetto c'è il SoundFont GeneralUser GS (261 strumenti, 13 kit di batteria), con riverbero e chorus comandati dallo stile. Con SOUNDFONT si carica qualsiasi altro .sf2.
+- Suono della mano destra e della sinistra scelto tra i 128 General MIDI.
+- Uscita MIDI di ogni parte sul suo canale (si cambiano con CANALI MIDI).
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
 
 ## Usarlo
+
+**Suoni.** Parte da solo il primo .sf2 che trova in `Documenti/MBStudio91/BellafrateArranger/Suoni`, altrimenti GeneralUser GS. I file .sf3 compressi per ora non si leggono.
 
 **Stili.** Quelli che metti in `Documenti/MBStudio91/BellafrateArranger/Stili` compaiono nell'elenco. CARICA apre un file qualsiasi.
 Come scrivere uno stile: [docs/FORMATO-STILI.md](docs/FORMATO-STILI.md).
@@ -36,7 +40,7 @@ Per suonare le parti con altri strumenti usa l'app autonoma: nelle impostazioni 
 ## Fasi
 
 1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
-2. Suoni interni veri: motore SoundFont GM/XG (da Campione), un suono per parte, interno o MIDI fuori.
+2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra. **Fatta.** Da fare: scelta interno o MIDI fuori parte per parte.
 3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
 4. Player di basi: MIDI e karaoke (.kar), MP3/WAV con tempo e tonalità, playlist, testi.
 5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.
@@ -54,4 +58,6 @@ Il motore e i test non hanno bisogno di JUCE: `cmake -S . -B build -DBFA_ENGINE_
 ## Licenza
 
 GPL v3. Font del kit MBStudioUI (Bebas Neue, Antonio) con licenza SIL OFL nella cartella `MBStudioUI/fonts`.
+FluidSynth (LGPL 2.1) è scaricato e compilato da CMake, versione 2.6.3, solo il sintetizzatore.
+GeneralUser GS di S. Christian Collins (GeneralUser GS License v2.0, che ne permette l'uso nei programmi) viene aggiunto ai pacchetti da GitHub; la licenza è accanto al file.
 Gli stili di fabbrica sono originali MBStudio91.

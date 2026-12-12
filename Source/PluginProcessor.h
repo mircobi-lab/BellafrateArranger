@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "Arranger.h"
 #include "TestSounds.h"
+#include "GmSynth.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -59,6 +60,11 @@ public:
     juce::String addStyleFile (const juce::File&);          // vuoto se è andata bene, altrimenti il motivo
     void rescanUserFolder();
 
+    // SoundFont (thread dei messaggi)
+    juce::String loadSoundFont (const juce::File&);        // vuoto se è andata bene
+    juce::String soundFontName() const;                     // vuoto: suoni di prova
+    static juce::File bundledSoundFont();
+
     // comandi dal pannello (qualsiasi thread)
     void sendCommand (bfa::Cmd);
     void requestPanic() { panicRequested = true; }
@@ -96,6 +102,11 @@ private:
 
     bfa::Arranger engine;
     bfa::TestSounds sounds;
+    std::vector<std::unique_ptr<bfa::GmSynth>> gmPool;      // proprietà del thread dei messaggi
+    std::atomic<bfa::GmSynth*> gmActive { nullptr }, gmInUse { nullptr };
+    juce::File soundFontFile;
+    bfa::GmSynth* lastGm = nullptr;
+    int lastRightVoice = -1, lastLowerVoice = -1;
     double sr = 44100;
 
     juce::AbstractFifo cmdFifo { 64 };
@@ -112,7 +123,7 @@ private:
     {
         std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
-                          *internal = nullptr, *midiOut = nullptr, *master = nullptr;
+                          *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr;
         std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};
         std::array<std::atomic<float>*, 32> trig {};

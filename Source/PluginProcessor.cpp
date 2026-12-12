@@ -57,6 +57,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         if (p < NumParts) B (partParam ("mute", p), String ("Mute ") + partName (p), false);
     }
     for (int t = 0; t < numTriggers; ++t) B (triggerIds[t], triggerNames[t], false);
+    StringArray gm;
+    for (int i = 0; i < 128; ++i) gm.add (String (i + 1).paddedLeft ('0', 3) + " " + String::fromUTF8 (GmSynth::gmName (i)).toUpperCase());
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "rightvoice", 1 }, "Suono destra", gm, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "lowervoice", 1 }, "Suono sinistra", gm, 48));
     return l;
 }
 
@@ -78,6 +82,7 @@ BellafrateProcessor::BellafrateProcessor()
     raw.tempo = g ("tempo"); raw.syncHost = g ("synchost"); raw.transpose = g ("transpose"); raw.split = g ("split");
     raw.chordCh = g ("chordch"); raw.chordMode = g ("chordmode"); raw.memory = g ("memory"); raw.bassInv = g ("bassinv");
     raw.lower = g ("lower"); raw.autoFill = g ("autofill"); raw.internal = g ("internal"); raw.midiOut = g ("midiout"); raw.master = g ("master");
+    raw.rightVoice = g ("rightvoice"); raw.lowerVoice = g ("lowervoice");
     for (int p = 0; p < NumOutParts; ++p)
     {
         raw.vol[(size_t) p] = g (partParam ("vol", p));
@@ -99,6 +104,45 @@ BellafrateProcessor::BellafrateProcessor()
     loadFactoryStyles();
     rescanUserFolder();
     selectStyle (0);
+
+    // SoundFont: il primo nella cartella Suoni, altrimenti GeneralUser GS dentro il pacchetto
+    auto soundDir = userStyleFolder().getParentDirectory().getChildFile ("Suoni");
+    soundDir.createDirectory();
+    auto list = soundDir.findChildFiles (juce::File::findFiles, false, "*.sf2");
+    list.sort();
+    if (! list.isEmpty()) loadSoundFont (list[0]);
+    if (gmActive.load() == nullptr && bundledSoundFont().existsAsFile()) loadSoundFont (bundledSoundFont());
+}
+
+juce::File BellafrateProcessor::bundledSoundFont()
+{
+    const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    for (auto dir : { exe.getParentDirectory().getParentDirectory().getChildFile ("Resources"), exe.getParentDirectory(),
+                      exe.getParentDirectory().getChildFile ("Resources") })
+    {
+        const auto f = dir.getChildFile ("GeneralUser-GS.sf2");
+        if (f.existsAsFile()) return f;
+    }
+    return {};
+}
+
+juce::String BellafrateProcessor::loadSoundFont (const juce::File& f)
+{
+    std::string err;
+    auto g = GmSynth::create (f.getFullPathName().toStdString(), sr, err);
+    if (g == nullptr) return juce::String::fromUTF8 (err.c_str());
+    // libera i sintetizzatori che il thread audio non usa più
+    for (auto it = gmPool.begin(); it != gmPool.end();)
+        if (it->get() != gmActive.load() && it->get() != gmInUse.load()) it = gmPool.erase (it); else ++it;
+    gmActive.store (g.get());
+    gmPool.push_back (std::move (g));
+    soundFontFile = f;
+    return {};
+}
+
+juce::String BellafrateProcessor::soundFontName() const
+{
+    return gmActive.load() != nullptr ? soundFontFile.getFileNameWithoutExtension() : juce::String();
 }
 
 void BellafrateProcessor::loadFactoryStyles()
@@ -189,6 +233,9 @@ void BellafrateProcessor::prepareToPlay (double sampleRate, int)
 {
     sr = sampleRate;
     sounds.prepare (sampleRate);
+    if (auto* g = gmActive.load(); g != nullptr && std::abs (g->sampleRate() - sampleRate) > 1.0)
+        loadSoundFont (soundFontFile);     // FluidSynth lavora alla frequenza con cui è stato creato
+    lastGm = nullptr;
     sentVol.fill (-1);
     outBuf.ensureSize (32768);
 }
@@ -231,7 +278,10 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     const bool internalOn = on (raw.internal), midiOn = on (raw.midiOut);
     auto& out = outBuf;     // il MIDI che entra non esce così com'è: l'uscita si ricostruisce qui
     out.clear();
-    if (! internalOn && lastInternal) sounds.panic();
+    GmSynth* gm = gmActive.load();
+    gmInUse.store (gm);
+    if (gm != lastGm) { lastGm = gm; lastRightVoice = lastLowerVoice = -1; sentVol.fill (-1); }
+    if (! internalOn && lastInternal) { sounds.panic(); if (gm != nullptr) gm->panic(); }
     if (! midiOn && lastMidiOn)
         for (int c = 1; c <= 16; ++c) out.addEvent (juce::MidiMessage::allNotesOff (c), 0);
     lastInternal = internalOn;
@@ -240,6 +290,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     {
         engine.panic (0, sink);
         sounds.panic();
+        if (gm != nullptr) gm->panic();
         sink.n = 0;
         midi.clear();
         for (int c = 1; c <= 16; ++c)
@@ -274,7 +325,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         if (pos > done) { engine.run (done, pos, sr, bpm, sink); done = pos; }
         const auto m = meta.getMessage();
         if (m.isSysEx() || m.isMetaEvent()) continue;
-        if (m.isAllSoundOff() || m.isResetAllControllers()) { engine.panic (pos, sink); sounds.panic(); continue; }
+        if (m.isAllSoundOff() || m.isResetAllControllers()) { engine.panic (pos, sink); sounds.panic(); if (gm != nullptr) gm->panic(); continue; }
         engine.midiIn (m.getRawData(), m.getRawDataSize(), juce::jmin (pos, n - 1), sink);
     }
     if (done < n) engine.run (done, n, sr, bpm, sink);
@@ -299,10 +350,27 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             out.addEvent (juce::MidiMessage::allNotesOff (lastChannel[(size_t) part]), 0);
         lastChannel[(size_t) part] = ch;
         const int cc = juce::jlimit (0, 127, juce::roundToInt (styleVol[(size_t) part] * v / 0.8f));
-        if (cc != sentVol[(size_t) part] && midiOn) { out.addEvent (juce::MidiMessage::controllerEvent (ch, 7, cc), 0); }
+        if (cc != sentVol[(size_t) part])
+        {
+            if (midiOn) out.addEvent (juce::MidiMessage::controllerEvent (ch, 7, cc), 0);
+            if (gm != nullptr) { const uint8_t b[3] = { 0xb0, 7, (uint8_t) cc }; gm->handle (part, b, 3); }
+        }
         sentVol[(size_t) part] = cc;
     }
     sounds.setMaster (raw.master->load() * 0.7f);
+    if (gm != nullptr) gm->setMaster (raw.master->load() * 1.1f);
+
+    // suoni della mano destra e della sinistra
+    for (int which = 0; which < 2; ++which)
+    {
+        const int part = which == 0 ? Right : Lower;
+        const int v = iv (which == 0 ? raw.rightVoice : raw.lowerVoice);
+        int& last = which == 0 ? lastRightVoice : lastLowerVoice;
+        if (v == last) continue;
+        last = v;
+        if (gm != nullptr) gm->program (part, 0, v);
+        if (midiOn) out.addEvent (juce::MidiMessage::programChange (juce::jlimit (1, 16, iv (raw.ch[(size_t) part])), v), 0);
+    }
 
     auto* L = buffer.getWritePointer (0);
     auto* R = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : L;
@@ -311,7 +379,12 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     {
         auto e = sink.ev[(size_t) i];
         const int s = juce::jlimit (0, n - 1, e.sample);
-        if (internalOn && s > rendered) { sounds.render (L + rendered, R + rendered, s - rendered); rendered = s; }
+        if (internalOn && s > rendered)
+        {
+            if (gm != nullptr) gm->render (L + rendered, R + rendered, s - rendered);
+            else sounds.render (L + rendered, R + rendered, s - rendered);
+            rendered = s;
+        }
         if (e.part < 0 || e.part >= NumOutParts) continue;
         const int hi = e.bytes[0] & 0xf0;
         if (hi == 0x90) activity |= 1 << e.part;
@@ -321,9 +394,19 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             const int cc = juce::jlimit (0, 127, juce::roundToInt (e.bytes[2] * raw.vol[(size_t) e.part]->load() / 0.8f));
             sentVol[(size_t) e.part] = cc;
             e.bytes[2] = (uint8_t) cc;
-            if (internalOn) { const uint8_t full[3] = { 0xb0, 7, 100 }; sounds.handle (e.part, full, 3); }   // il volume interno lo dà il mixer
+            if (internalOn)
+            {
+                if (gm != nullptr) gm->handle (e.part, e.bytes, 3);
+                else { const uint8_t full[3] = { 0xb0, 7, 100 }; sounds.handle (e.part, full, 3); }   // il volume interno lo dà il mixer
+            }
         }
-        else if (internalOn) sounds.handle (e.part, e.bytes, e.size);
+        else if (internalOn)
+        {
+            // il cambio di suono della destra e della sinistra lo decide il pannello, non lo stile
+            const bool handPc = hi == 0xc0 && (e.part == Right || e.part == Lower);
+            if (gm != nullptr) { if (! handPc) gm->handle (e.part, e.bytes, e.size); }
+            else sounds.handle (e.part, e.bytes, e.size);
+        }
         if (midiOn)
         {
             const int ch = lastChannel[(size_t) e.part] - 1;
@@ -332,7 +415,11 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             else if (e.size == 2) out.addEvent (juce::MidiMessage (b0, e.bytes[1]), s);
         }
     }
-    if (internalOn && rendered < n) sounds.render (L + rendered, R + rendered, n - rendered);
+    if (internalOn && rendered < n)
+    {
+        if (gm != nullptr) gm->render (L + rendered, R + rendered, n - rendered);
+        else sounds.render (L + rendered, R + rendered, n - rendered);
+    }
     midi.swapWith (out);
     lastMidiOn = midiOn;
 
@@ -356,6 +443,7 @@ void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
         xml.setAttribute ("style", library[(size_t) current].name);
         xml.setAttribute ("source", library[(size_t) current].source);
     }
+    if (gmActive.load() != nullptr) xml.setAttribute ("soundfont", soundFontFile.getFullPathName());
     auto* files = xml.createNewChildElement ("FILES");
     for (auto& e : library)
         if (e.source != "MBSTUDIO91") files->createNewChildElement ("FILE")->setAttribute ("path", e.source);
@@ -374,6 +462,7 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
             for (auto& e : library) known = known || e.source == file.getFullPathName();
             if (! known && file.existsAsFile()) { const int keep = current; addStyleFile (file); current = keep; }
         }
+    if (const juce::File sf (xml->getStringAttribute ("soundfont")); sf.existsAsFile() && sf != soundFontFile) loadSoundFont (sf);
     if (auto* c = xml->getChildByName (params.state.getType()))
     {
         auto tree = juce::ValueTree::fromXml (*c);

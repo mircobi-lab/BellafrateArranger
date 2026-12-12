@@ -56,8 +56,9 @@ private:
     juce::OwnedArray<ArrButton> arrButtons;
     juce::OwnedArray<Knob> knobs;
     juce::OwnedArray<Toggle> toggles;
-    juce::ComboBox modeBox, chordChBox;
-    std::unique_ptr<APVTS::ComboBoxAttachment> modeA, chordChA;
+    juce::ComboBox modeBox, chordChBox, rightBox, lowerBox;
+    std::unique_ptr<APVTS::ComboBoxAttachment> modeA, chordChA, rightA, lowerA;
+    juce::TextButton soundFontButton { "SOUNDFONT" };
     juce::OwnedArray<Strip> strips;
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;

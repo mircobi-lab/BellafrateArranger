@@ -4,11 +4,16 @@
 //   arranger_test demo <file> <out.wav>      demo con giro DO LAm FA SOL e cambi di variazione
 #include "Arranger.h"
 #include "TestSounds.h"
+#if BFA_WITH_GM
+#include "GmSynth.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <iterator>
 #include <vector>
 
@@ -209,17 +214,31 @@ int main (int argc, char** argv)
         const double seconds = script.back().first + 6;
         playStyle (st, sink, sr, script, seconds, false);
         std::stable_sort (sink.ev.begin(), sink.ev.end(), [] (const OutEvent& a, const OutEvent& b) { return a.sample < b.sample; });
-        TestSounds snd;
-        snd.prepare (sr);
+        TestSounds test;
+        test.prepare (sr);
+        std::function<void (float*, float*, int)> render = [&] (float* l, float* r, int k) { test.render (l, r, k); };
+        std::function<void (const OutEvent&)> handle = [&] (const OutEvent& ev) { test.handle (ev.part, ev.bytes, ev.size); };
+#if BFA_WITH_GM
+        std::unique_ptr<GmSynth> gm;
+        if (argc >= 5)
+        {
+            std::string err;
+            gm = GmSynth::create (argv[4], sr, err);
+            if (gm == nullptr) { std::printf ("SoundFont: %s\n", err.c_str()); return 1; }
+            gm->setMaster (1.0f);
+            render = [&] (float* l, float* r, int k) { gm->render (l, r, k); };
+            handle = [&] (const OutEvent& ev) { gm->handle (ev.part, ev.bytes, ev.size); };
+        }
+#endif
         std::vector<float> L ((size_t) (seconds * sr) + 1, 0.f), R (L.size(), 0.f);
         size_t e = 0;
         int pos = 0;
         while (pos < (int) L.size())
         {
             const int next = e < sink.ev.size() ? std::min ((int) L.size(), sink.ev[e].sample) : (int) L.size();
-            if (next > pos) { snd.render (L.data() + pos, R.data() + pos, next - pos); pos = next; }
-            while (e < sink.ev.size() && sink.ev[e].sample <= pos) { snd.handle (sink.ev[e].part, sink.ev[e].bytes, sink.ev[e].size); ++e; }
-            if (e >= sink.ev.size() && pos < (int) L.size()) { snd.render (L.data() + pos, R.data() + pos, (int) L.size() - pos); pos = (int) L.size(); }
+            if (next > pos) { render (L.data() + pos, R.data() + pos, next - pos); pos = next; }
+            while (e < sink.ev.size() && sink.ev[e].sample <= pos) { handle (sink.ev[e]); ++e; }
+            if (e >= sink.ev.size() && pos < (int) L.size()) { render (L.data() + pos, R.data() + pos, (int) L.size() - pos); pos = (int) L.size(); }
         }
         float peak = 0;
         double sum = 0;

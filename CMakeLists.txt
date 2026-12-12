@@ -24,15 +24,42 @@ add_library(bfa_engine STATIC
     Source/engine/TestSounds.cpp)
 target_include_directories(bfa_engine PUBLIC Source/engine)
 
+include(FetchContent)
+
+# FluidSynth (LGPL 2.1) come libreria statica: solo il sintetizzatore, niente driver audio/MIDI e niente glib
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+foreach(opt alsa aufile dbus ipv6 jack ladspa libsndfile midishare network oss dsound wasapi waveout winmidi sdl3
+            pulseaudio pipewire readline openmp native-dls signalsmith portaudio systemd coreaudio coremidi framework
+            threads unicode opensles oboe)
+    set(enable-${opt} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(osal "cpp11" CACHE STRING "" FORCE)
+set(FLUIDSYNTH_DIR "" CACHE PATH "Percorso di una copia locale di FluidSynth")
+if(FLUIDSYNTH_DIR AND EXISTS "${FLUIDSYNTH_DIR}/CMakeLists.txt")
+    add_subdirectory("${FLUIDSYNTH_DIR}" fluidsynth EXCLUDE_FROM_ALL)
+else()
+    FetchContent_Declare(fluidsynth
+        GIT_REPOSITORY https://github.com/FluidSynth/fluidsynth.git
+        GIT_TAG v2.6.3
+        GIT_SHALLOW TRUE
+        GIT_SUBMODULES gcem
+        EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(fluidsynth)
+endif()
+
+add_library(bfa_gm STATIC Source/engine/GmSynth.cpp)
+target_link_libraries(bfa_gm PUBLIC bfa_engine libfluidsynth)
+target_compile_definitions(bfa_gm PUBLIC FLUIDSYNTH_NOT_A_DLL)
+
 add_executable(arranger_test tools/arranger_test.cpp)
-target_link_libraries(arranger_test PRIVATE bfa_engine)
+target_link_libraries(arranger_test PRIVATE bfa_gm)
+target_compile_definitions(arranger_test PRIVATE BFA_WITH_GM=1)
 
 option(BFA_ENGINE_ONLY "Compila solo il motore e i test (senza JUCE)" OFF)
 if(BFA_ENGINE_ONLY)
     return()
 endif()
 
-include(FetchContent)
 set(JUCE_DIR "" CACHE PATH "Percorso di una copia locale di JUCE")
 if(JUCE_DIR AND EXISTS "${JUCE_DIR}/CMakeLists.txt")
     add_subdirectory("${JUCE_DIR}" JUCE)
@@ -88,7 +115,7 @@ target_compile_definitions(BellafrateArranger PUBLIC
 
 target_link_libraries(BellafrateArranger
     PRIVATE
-        bfa_engine
+        bfa_gm
         BellafrateStyles
         juce::juce_audio_utils
     PUBLIC
@@ -103,5 +130,5 @@ if(BFA_SNAPSHOT)
     target_sources(BfaSnapshot PRIVATE tools/snapshot.cpp ${BFA_SOURCES})
     target_compile_definitions(BfaSnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JucePlugin_Name="BellafrateArranger" JucePlugin_IsSynth=1 JucePlugin_WantsMidiInput=1 JucePlugin_ProducesMidiOutput=1 JucePlugin_IsMidiEffect=0)
-    target_link_libraries(BfaSnapshot PRIVATE bfa_engine BellafrateStyles juce::juce_audio_utils)
+    target_link_libraries(BfaSnapshot PRIVATE bfa_gm BellafrateStyles juce::juce_audio_utils)
 endif()
