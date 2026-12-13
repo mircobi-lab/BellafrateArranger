@@ -21,6 +21,7 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Fino a quattro SoundFont caricati insieme (tasto SOUNDFONT, BANCO 1-4). In PARTI ogni parte sceglie il suo banco: per esempio chitarre da un banco, batteria e archi da un altro. I SoundFont restano sul tuo computer, nei pacchetti c'è solo GeneralUser GS.
 - Tasto PARTI: per ogni parte suono interno, uscita MIDI o tutte e due, il canale MIDI, e il suono (quello dello stile oppure uno dei 128 GM, per batteria e percussioni uno dei 13 kit). Nel mixer, sotto ogni fader, si legge INT, MIDI o INT + MIDI; l'asterisco indica un suono cambiato.
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
+- Basi MIDI (.mid) e karaoke (.kar): PLAY / STOP, PAUSA, VELOCITÀ dal 50 al 150%, VOLUME BASE, TRANSPOSE comune con l'arranger, banco SoundFont e uscita (interno, MIDI o tutte e due) scelti a parte. Durante la base il display mostra titolo, battuta, tempo e testo: la parte già cantata si accende in ambra, sotto c'è la riga che segue.
 
 ## Usarlo
 
@@ -29,6 +30,10 @@ Parte da solo il primo .sf2 che trova in `Documenti/MBStudio91/BellafrateArrange
 
 **Stili.** Quelli che metti in `Documenti/MBStudio91/BellafrateArranger/Stili` compaiono nell'elenco. CARICA apre un file qualsiasi.
 Come scrivere uno stile: [docs/FORMATO-STILI.md](docs/FORMATO-STILI.md).
+
+**Basi.** Quelle che metti in `Documenti/MBStudio91/BellafrateArranger/Basi` compaiono nell'elenco BASE MIDI / KAR; CARICA apre un file qualsiasi. Se fa partire la base l'arranger si ferma, e viceversa.
+Il testo si legge dai file .kar (eventi di testo con `/` e `\` per andare a capo) e dai .mid con gli eventi lyric. Le lettere accentate dei vecchi .kar (Latin-1) escono giuste.
+Con USCITA MIDI le sedici tracce della base escono sui loro canali, separate dalle parti dell'arranger solo se le metti su canali diversi in PARTI.
 
 **Comandi.** Premi START / STOP, oppure SYNC START e poi un accordo. Le lettere A-D cambiano variazione: con AUTO FILL acceso passano dal fill.
 Ogni comando si può assegnare a un pulsante o a un pedale del controller: clic destro sul tasto, MIDI LEARN, poi premi il pulsante.
@@ -45,7 +50,7 @@ In PARTI metti su MIDI solo le parti che vuoi suonare con i tuoi strumenti: le a
 1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
 2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra, uscita e suono parte per parte. **Fatta.**
 3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
-4. Player di basi: MIDI e karaoke (.kar), MP3/WAV con tempo e tonalità, playlist, testi.
+4. Player di basi: MIDI e karaoke (.kar) con testi **fatto**; restano MP3/WAV con tempo e tonalità e la playlist.
 5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.
 6. Integrazione con MBStudio91 Stage.
 

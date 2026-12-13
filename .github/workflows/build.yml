@@ -95,6 +95,7 @@ jobs:
           for f in Assets/styles/*.mid; do ./build/arranger_test style "$f"; done
           curl -sSfL -o /tmp/gugs.sf2 "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2"
           ./build/arranger_test demo Assets/styles/01_POP_8.mid /tmp/pop8.wav /tmp/gugs.sf2
+          ./build/arranger_test song tests/fra_martino.kar /tmp/kar.wav /tmp/gugs.sf2
       - name: Controllo con pluginval
         # pluginval su Linux a volte si ferma nel proprio RunLoop VST3: il controllo vero e' quello del Mac
         continue-on-error: true

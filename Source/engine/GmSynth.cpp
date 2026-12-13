@@ -13,6 +13,7 @@ constexpr int blockMax = 4096;
 int GmSynth::channelOf (int part) noexcept
 {
     static const int map[NumOutParts] = { 8, 9, 1, 2, 3, 4, 5, 6, 0, 7 };
+    if (part >= 16 && part < 32) return part;            // base MIDI: canali 17-32
     return part >= 0 && part < NumOutParts ? map[part] : 0;
 }
 
@@ -25,6 +26,7 @@ std::unique_ptr<GmSynth> GmSynth::create (const std::vector<std::string>& banks,
     g->settings = (_fluid_hashtable_t*) s;
     fluid_settings_setnum (s, "synth.sample-rate", sr);
     fluid_settings_setint (s, "synth.polyphony", 256);
+    fluid_settings_setint (s, "synth.midi-channels", numChannels);
     fluid_settings_setint (s, "synth.cpu-cores", 1);
     fluid_settings_setint (s, "synth.threadsafe-api", 0);      // tutto dal thread audio
     fluid_settings_setint (s, "synth.reverb.active", 1);
@@ -47,11 +49,12 @@ std::unique_ptr<GmSynth> GmSynth::create (const std::vector<std::string>& banks,
     g->tmpL.assign (blockMax, 0.f);
     g->tmpR.assign (blockMax, 0.f);
     // suoni di partenza: pianoforte a destra, archi a sinistra, batteria su percussioni e batteria; poi li cambia lo stile
-    for (int ch = 0; ch < 16; ++ch) g->chan[ch] = Chan();
+    for (int ch = 0; ch < numChannels; ++ch) g->chan[ch] = Chan();
     g->chan[7].prog = 48;
     g->chan[8].msb = 127;
     g->chan[9].msb = 127;
-    for (int ch = 0; ch < 16; ++ch) g->apply (ch);
+    g->chan[16 + 9].msb = 127;
+    for (int ch = 0; ch < numChannels; ++ch) g->apply (ch);
     return g;
 }
 
@@ -61,7 +64,8 @@ void GmSynth::apply (int ch) noexcept
     // Regole XG: MSB 120, 126, 127 = batteria; per i suoni melodici la variante è l'LSB.
     auto* syn = (fluid_synth_t*) synth;
     auto& c = chan[ch];
-    const bool drums = c.msb == 120 || c.msb == 126 || c.msb == 127;
+    // il canale 10 (dell'arranger e della base) resta batteria anche con MSB 0, come fanno i file GM/GS
+    const bool drums = ch == 9 || ch == 16 + 9 || c.msb == 120 || c.msb == 126 || c.msb == 127;
     fluid_synth_set_channel_type (syn, ch, drums ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
     const int bank = drums ? 128 : c.lsb;
     auto tryBank = [&] (int id)
@@ -74,6 +78,17 @@ void GmSynth::apply (int ch) noexcept
     };
     const int chosen = c.bank >= 0 && c.bank < maxBanks ? sfId[c.bank] : -1;
     if (! tryBank (chosen)) tryBank (sfId[0]);
+}
+
+void GmSynth::setSongBank (int bank) noexcept
+{
+    for (int ch = 16; ch < numChannels; ++ch)
+    {
+        if (chan[ch].bank == bank) continue;
+        chan[ch].bank = bank;
+        fluid_synth_all_notes_off ((fluid_synth_t*) synth, ch);
+        apply (ch);
+    }
 }
 
 void GmSynth::setBank (int part, int bank) noexcept
@@ -164,7 +179,7 @@ void GmSynth::render (float* L, float* R, int n) noexcept
 void GmSynth::panic() noexcept
 {
     auto* syn = (fluid_synth_t*) synth;
-    for (int ch = 0; ch < 16; ++ch)
+    for (int ch = 0; ch < numChannels; ++ch)
     {
         fluid_synth_all_sounds_off (syn, ch);
         fluid_synth_pitch_bend (syn, ch, 8192);

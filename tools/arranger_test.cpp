@@ -4,6 +4,7 @@
 //   arranger_test demo <file> <out.wav>      demo con giro DO LAm FA SOL e cambi di variazione
 #include "Arranger.h"
 #include "TestSounds.h"
+#include "Song.h"
 #if BFA_WITH_GM
 #include "GmSynth.h"
 #endif
@@ -260,6 +261,74 @@ int main (int argc, char** argv)
         writeWav (argv[3], L, R, sr);
         return failures ? 1 : 0;
     }
-    std::printf ("uso: arranger_test check | style <file> | demo <file> <out.wav>\n");
+    if (argc >= 3 && std::strcmp (argv[1], "song") == 0)
+    {
+        std::ifstream f (argv[2], std::ios::binary);
+        std::vector<uint8_t> d ((std::istreambuf_iterator<char> (f)), {});
+        Song sg;
+        std::string err;
+        const std::string path = argv[2];
+        const bool kar = path.size() > 4 && (path.substr (path.size() - 4) == ".kar" || path.substr (path.size() - 4) == ".KAR");
+        if (! loadSong (d.data(), d.size(), path, kar, sg, err)) { std::printf ("%s\n", err.c_str()); return 1; }
+        std::printf ("%s  titolo \"%s\"  %zu eventi  %.1f quarti  %d/%d  tempo iniziale %.1f  cambi di tempo %zu  sillabe %zu\n",
+                     path.c_str(), sg.title.c_str(), sg.events.size(), sg.length, sg.sigNum, sg.sigDen, sg.tempos.front().bpm, sg.tempos.size(), sg.lyrics.size());
+        std::string line;
+        int lines = 0;
+        for (auto& sy : sg.lyrics)
+        {
+            if (sy.newLine && ! line.empty()) { if (lines++ < 8) std::printf ("  | %s\n", line.c_str()); line.clear(); }
+            line += sy.text;
+        }
+        if (! line.empty() && lines < 8) std::printf ("  | %s\n", line.c_str());
+        const int sr = 44100, block = 256;
+        Sink sink;
+        SongPlayer pl;
+        pl.setSong (&sg, 0, sink);
+        pl.command (SongCmd::PlayStop, 0, sink);
+        const int tr = argc >= 6 ? std::atoi (argv[5]) : 0;
+        int done = 0;
+        int lastSyl = -1, sylSeen = 0;
+        while (pl.playing() && done < sr * 600)
+        {
+            const size_t before = sink.ev.size();
+            pl.run (0, block, sr, 1.0, tr, sink);
+            for (size_t i = before; i < sink.ev.size(); ++i) sink.ev[i].sample += done;
+            if (pl.syllable() != lastSyl) { lastSyl = pl.syllable(); ++sylSeen; }
+            done += block;
+        }
+        int on[32][128] = {}, notes = 0;
+        for (auto& e : sink.ev)
+        {
+            const int hi = e.bytes[0] & 0xf0;
+            if (hi == 0x90 && e.bytes[2] > 0) { ++on[e.part - SongBase][e.bytes[1]]; ++notes; }
+            if (hi == 0x80) --on[e.part - SongBase][e.bytes[1]];
+        }
+        int stuck = 0;
+        for (auto& c : on) for (int v : c) if (v != 0) ++stuck;
+        CHECK (stuck == 0, "base: %d note non spente", stuck);
+        std::printf ("  durata %.1f s, %d note suonate, note appese: %d, sillabe passate: %d\n", done / (double) sr, notes, stuck, sylSeen - 1);
+#if BFA_WITH_GM
+        if (argc >= 5)
+        {
+            std::string e2;
+            auto gm = GmSynth::create ({ argv[4] }, sr, e2);
+            if (gm == nullptr) { std::printf ("SoundFont: %s\n", e2.c_str()); return 1; }
+            gm->setMaster (1.0f);
+            std::stable_sort (sink.ev.begin(), sink.ev.end(), [] (const OutEvent& a, const OutEvent& b) { return a.sample < b.sample; });
+            std::vector<float> L ((size_t) done + sr * 2, 0.f), R (L.size(), 0.f);
+            int pos = 0;
+            for (auto& e : sink.ev)
+            {
+                if (e.sample > pos) { gm->render (L.data() + pos, R.data() + pos, e.sample - pos); pos = e.sample; }
+                gm->handle (e.part, e.bytes, e.size);
+            }
+            gm->render (L.data() + pos, R.data() + pos, (int) L.size() - pos);
+            writeWav (argv[3], L, R, sr);
+            std::printf ("  scritto %s\n", argv[3]);
+        }
+#endif
+        return failures ? 1 : 0;
+    }
+    std::printf ("uso: arranger_test check | style <file> | demo <file> <out.wav> [sf2...] | song <file> [out.wav sf2 [transpose]]\n");
     return 2;
 }

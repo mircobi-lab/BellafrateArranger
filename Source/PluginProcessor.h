@@ -5,6 +5,7 @@
 #include "Arranger.h"
 #include "TestSounds.h"
 #include "GmSynth.h"
+#include "Song.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -18,6 +19,14 @@ juce::String partParam (const char* prefix, int part);   // "vol_2", "mute_5", "
 juce::StringArray voiceChoices (int part);               // "DALLO STILE" + suoni GM (o kit di batteria)
 int voiceProgram (int part, int choice);                 // scelta -> numero di programma (-1 = dallo stile)
 enum Dest { DestInternal = 0, DestMidi = 1, DestBoth = 2 };
+
+struct SongEntry
+{
+    juce::String name, path;
+    std::unique_ptr<Song> song;
+};
+
+juce::File userSongFolder();
 
 struct StyleEntry
 {
@@ -70,6 +79,15 @@ public:
     juce::String soundFontName (int bank = 0) const;                 // vuoto: banco libero (banco 1 vuoto = suoni di prova)
     static juce::File bundledSoundFont();
 
+    // basi MIDI e karaoke (thread dei messaggi)
+    int numSongs() const { return (int) songs.size(); }
+    const bfa::SongEntry& songEntry (int i) const { return songs[(size_t) i]; }
+    int currentSong() const { return curSong; }
+    void selectSong (int index);
+    juce::String addSongFile (const juce::File&);
+    void rescanSongs();
+    void sendSongCommand (bfa::SongCmd c) { sendCommand ((bfa::Cmd) (int) c); }
+
     // comandi dal pannello (qualsiasi thread)
     void sendCommand (bfa::Cmd);
     void requestPanic() { panicRequested = true; }
@@ -83,6 +101,9 @@ public:
         std::atomic<bool> chordValid { false };
         std::atomic<double> bpm { 120 }, tapBpm { 0 };
         std::atomic<int> activity { 0 };    // bit per parte: suonata nell'ultimo blocco
+        std::atomic<bool> songPlaying { false }, songPaused { false };
+        std::atomic<int> songSyllable { -1 };
+        std::atomic<double> songPos { 0 }, songBpm { 0 };
     } shown;
 
     juce::AudioProcessorValueTreeState params;
@@ -106,6 +127,12 @@ private:
     std::atomic<const bfa::Style*> wanted { nullptr };
 
     bfa::Arranger engine;
+    bfa::SongPlayer player;
+    std::vector<bfa::SongEntry> songs;
+    int curSong = -1;
+    std::atomic<const bfa::Song*> wantedSong { nullptr };
+    std::array<int, 16> songVol {}, songSent {};
+    int lastSongBank = -1;
     bfa::TestSounds sounds;
     std::vector<std::unique_ptr<bfa::GmSynth>> gmPool;      // proprietà del thread dei messaggi
     std::atomic<bfa::GmSynth*> gmActive { nullptr }, gmInUse { nullptr };
@@ -133,7 +160,8 @@ private:
     {
         std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
-                          *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr;
+                          *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr,
+                          *songSpeed = nullptr, *songBank = nullptr, *songDest = nullptr, *songLevel = nullptr;
         std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {}, bank {};
         std::array<std::atomic<float>*, bfa::NumParts> voice {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};

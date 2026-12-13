@@ -21,7 +21,8 @@ add_library(bfa_engine STATIC
     Source/engine/Chord.cpp
     Source/engine/StyleReader.cpp
     Source/engine/Arranger.cpp
-    Source/engine/TestSounds.cpp)
+    Source/engine/TestSounds.cpp
+    Source/engine/Song.cpp)
 target_include_directories(bfa_engine PUBLIC Source/engine)
 
 include(FetchContent)

@@ -33,11 +33,19 @@ int main (int argc, char** argv)
         auto* bp = proc.params.getParameter ("bank_3");
         bp->setValueNotifyingHost (bp->convertTo0to1 (1));
     }
+    const char* songFile = std::getenv ("BFA_SONG");
+    if (songFile != nullptr)
+    {
+        // base karaoke: parte la base, l'arranger si ferma
+        std::printf ("base: %s\n", proc.addSongFile (juce::File (songFile)).toRawUTF8());
+        proc.sendSongCommand (bfa::SongCmd::PlayStop);
+    }
     float pk = 0;
     int outEvents = 0;
-    for (int i = 0; i < 300; ++i)
+    const int blocks = songFile != nullptr ? std::atoi (std::getenv ("BFA_SONG_BLOCKS") ? std::getenv ("BFA_SONG_BLOCKS") : "1500") : 300;
+    for (int i = 0; i < blocks; ++i)
     {
-        if (i == 200) proc.sendCommand (bfa::Cmd::VarC);
+        if (i == 200 && songFile == nullptr) proc.sendCommand (bfa::Cmd::VarC);
         proc.processBlock (buf, midi);
         outEvents += midi.getNumEvents();
         midi.clear();

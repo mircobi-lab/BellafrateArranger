@@ -59,6 +59,16 @@ private:
     juce::ComboBox modeBox, chordChBox, rightBox, lowerBox;
     std::unique_ptr<APVTS::ComboBoxAttachment> modeA, chordChA, rightA, lowerA;
     juce::TextButton soundFontButton { "SOUNDFONT" };
+    // base MIDI / karaoke
+    juce::ComboBox songBox, songBankBox, songDestBox;
+    juce::TextButton songLoad { "CARICA" }, songFolder { "CARTELLA" }, songPlay { "PLAY / STOP" }, songPause { "PAUSA" };
+    juce::Slider songSpeed { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight }, songLevel { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    std::unique_ptr<APVTS::ComboBoxAttachment> songBankA, songDestA;
+    std::unique_ptr<APVTS::SliderAttachment> songSpeedA, songLevelA;
+    juce::Rectangle<int> songArea;
+    int lastSongCount = -1, lastSongState = 0;
+    void refreshSongs();
+    void paintLyrics (juce::Graphics&, juce::Rectangle<float>);
     juce::OwnedArray<Strip> strips;
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
