@@ -97,6 +97,10 @@ jobs:
           ./build/arranger_test demo Assets/styles/01_POP_8.mid /tmp/pop8.wav /tmp/gugs.sf2
           ./build/arranger_test song tests/fra_martino.kar /tmp/kar.wav /tmp/gugs.sf2
           ./build/arranger_test voices Assets/styles/01_POP_8.mid /tmp/gugs.sf2
+          python3 -c "import wave,struct,math; w=wave.open('/tmp/sine.wav','wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100); w.writeframes(b''.join(struct.pack('<hh',*(2*[int(12000*math.sin(2*math.pi*440*i/44100))])) for i in range(44100*5))); w.close()"
+          ./build/arranger_test audio /tmp/sine.wav /tmp/a1.wav 1 0
+          ./build/arranger_test audio /tmp/sine.wav /tmp/a2.wav 1.25 3
+          ./build/arranger_test audio /tmp/sine.wav /tmp/a3.wav 0.8 -2 48000
       - name: Controllo con pluginval
         # pluginval su Linux a volte si ferma nel proprio RunLoop VST3: il controllo vero e' quello del Mac
         continue-on-error: true

@@ -40,7 +40,15 @@ int main (int argc, char** argv)
         std::printf ("base: %s\n", proc.addSongFile (juce::File (songFile)).toRawUTF8());
         proc.playlistAdd (juce::File (songFile));
         proc.playlistAdd (juce::File (songFile));
+        if (const char* sp = std::getenv ("BFA_SPEED")) proc.params.getParameter ("songspeed")->setValueNotifyingHost (proc.params.getParameterRange ("songspeed").convertTo0to1 ((float) std::atof (sp)));
+        if (const char* tr = std::getenv ("BFA_TRANSPOSE")) proc.params.getParameter ("transpose")->setValueNotifyingHost (proc.params.getParameterRange ("transpose").convertTo0to1 ((float) std::atof (tr)));
         proc.playlistSelect (0, true);
+        // le basi audio si decodificano in un altro thread: il timer del processore le raccoglie
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        while (proc.songLoading() && juce::Time::getMillisecondCounterHiRes() - t0 < 20000)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        std::printf ("base pronta in %.0f ms, audio %d\n", juce::Time::getMillisecondCounterHiRes() - t0, (int) proc.songEntry (proc.currentSong()).audio);
     }
     float pk = 0;
     int outEvents = 0;
@@ -53,7 +61,7 @@ int main (int argc, char** argv)
         midi.clear();
         pk = juce::jmax (pk, buf.getMagnitude (0, block));
     }
-    std::printf ("picco %.3f, eventi MIDI in uscita %d, soundfont %s\n", pk, outEvents, proc.soundFontName().toRawUTF8());
+    std::printf ("picco %.3f, eventi MIDI in uscita %d, soundfont %s, base audio a %.2f s su %.2f s\n", pk, outEvents, proc.soundFontName().toRawUTF8(), proc.shown.audioPos.load(), proc.shown.audioLen.load());
     if (songFile != nullptr && std::getenv ("BFA_SONG_END"))
     {
         // la base arriva in fondo: con AUTO deve partire la seconda della playlist

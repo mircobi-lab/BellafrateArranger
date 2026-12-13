@@ -164,6 +164,7 @@ BellafrateProcessor::BellafrateProcessor()
     loadFactoryStyles();
     rescanUserFolder();
     selectStyle (0);
+    formats.registerBasicFormats();
     rescanSongs();
     startTimerHz (20);
 
@@ -296,9 +297,103 @@ namespace
 bool isKaraoke (const juce::File& f) { return f.hasFileExtension ("kar"); }
 }
 
+juce::String bfa::songWildcard()
+{
+#if JUCE_MAC
+    return "*.mid;*.midi;*.kar;*.wav;*.mp3;*.aif;*.aiff;*.flac;*.ogg;*.m4a";
+#else
+    return "*.mid;*.midi;*.kar;*.wav;*.mp3;*.aif;*.aiff;*.flac;*.ogg";
+#endif
+}
+
+bool bfa::isAudioSong (const juce::File& f) { return f.hasFileExtension ("wav;mp3;aif;aiff;flac;ogg;m4a"); }
+
+void BellafrateProcessor::loadAudioAsync (const juce::String& path)
+{
+    if (loadingPaths.contains (path)) return;
+    loadingPaths.add (path);
+    const double rate = sr > 0 ? sr : 44100.0;
+    loader.addJob ([this, path, rate]
+    {
+        // decodifica tutto il file e lo porta alla frequenza della scheda (sinc a finestra): così, senza cambi
+        // di velocità o tonalità, la base esce com'è, senza passare da Rubber Band
+        auto clip = std::make_shared<AudioClip>();
+        clip->name = juce::File (path).getFileNameWithoutExtension().toStdString();
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (juce::File (path)));
+        if (r != nullptr && r->lengthInSamples > 0 && r->lengthInSamples < (juce::int64) r->sampleRate * 60 * 30)
+        {
+            const int len = (int) r->lengthInSamples;
+            juce::AudioBuffer<float> b (2, len);
+            r->read (&b, 0, len, 0, true, true);
+            if (r->numChannels == 1) b.copyFrom (1, 0, b, 0, 0, len);
+            const double ratio = r->sampleRate / rate;
+            if (std::abs (ratio - 1.0) < 1e-9)
+            {
+                clip->left.assign (b.getReadPointer (0), b.getReadPointer (0) + len);
+                clip->right.assign (b.getReadPointer (1), b.getReadPointer (1) + len);
+                clip->sampleRate = r->sampleRate;
+            }
+            else
+            {
+                const int outLen = (int) std::floor (len / ratio);
+                clip->left.assign ((size_t) outLen, 0.f);
+                clip->right.assign ((size_t) outLen, 0.f);
+                juce::WindowedSincInterpolator il, ir;
+                il.process (ratio, b.getReadPointer (0), clip->left.data(), outLen, len, 0);
+                ir.process (ratio, b.getReadPointer (1), clip->right.data(), outLen, len, 0);
+                clip->sampleRate = rate;
+            }
+        }
+        else clip.reset();
+        const juce::ScopedLock sl (readyLock);
+        ready.emplace_back (path, std::move (clip));
+    });
+}
+
+void BellafrateProcessor::collectLoaded()
+{
+    std::vector<std::pair<juce::String, std::shared_ptr<AudioClip>>> got;
+    {
+        const juce::ScopedLock sl (readyLock);
+        got.swap (ready);
+    }
+    for (auto& [path, clip] : got)
+    {
+        loadingPaths.removeString (path);
+        for (int i = 0; i < (int) songs.size(); ++i)
+        {
+            auto& e = songs[(size_t) i];
+            if (e.path != path) continue;
+            e.clip = clip;
+            if (i != loadingIndex) continue;
+            loadingIndex = -1;
+            if (clip == nullptr) { curSong = -1; playWhenLoaded = false; break; }   // file non leggibile
+            wantedClip.store (clip.get());
+            if (std::exchange (playWhenLoaded, false)) sendSongCommand (SongCmd::PlayStop);
+        }
+    }
+}
+
+void BellafrateProcessor::releaseUnusedClips()
+{
+    // tiene in memoria solo la base scelta, quella che suona e la prossima della playlist
+    juce::String next;
+    if (playPos >= 0 && playPos + 1 < playlistPaths.size()) next = playlistPaths[playPos + 1];
+    for (int i = 0; i < (int) songs.size(); ++i)
+    {
+        auto& e = songs[(size_t) i];
+        if (e.clip == nullptr || i == curSong || e.path == next) continue;
+        if (e.clip.get() == shown.clipInUse.load() || e.clip.get() == wantedClip.load()) continue;
+        e.clip.reset();
+    }
+    if (next.isNotEmpty() && isAudioSong (juce::File (next)))
+        for (auto& e : songs)
+            if (e.path == next && e.clip == nullptr) loadAudioAsync (next);   // prepara la successiva
+}
+
 void BellafrateProcessor::rescanSongs()
 {
-    auto files = userSongFolder().findChildFiles (juce::File::findFiles, true, "*.mid;*.midi;*.kar");
+    auto files = userSongFolder().findChildFiles (juce::File::findFiles, true, songWildcard());
     files.sort();
     for (auto& f : files)
     {
@@ -317,10 +412,27 @@ juce::String BellafrateProcessor::addSongFile (const juce::File& f)
     return curSong == idx ? juce::String() : juce::String ("file non leggibile o senza note");
 }
 
+namespace
+{
+void markAudio (bfa::SongEntry& e) { e.audio = isAudioSong (juce::File (e.path)); }
+}
+
 void BellafrateProcessor::selectSong (int index)
 {
     if (index < 0 || index >= (int) songs.size()) return;
     auto& e = songs[(size_t) index];
+    markAudio (e);
+    if (e.audio)
+    {
+        curSong = index;
+        wantedSong.store (nullptr);
+        playWhenLoaded = false;
+        if (e.clip != nullptr) { loadingIndex = -1; wantedClip.store (e.clip.get()); return; }
+        wantedClip.store (nullptr);   // la base di prima si ferma subito
+        loadingIndex = index;
+        loadAudioAsync (e.path);
+        return;
+    }
     if (e.song == nullptr)       // le basi si leggono quando servono
     {
         juce::MemoryBlock mb;
@@ -331,6 +443,8 @@ void BellafrateProcessor::selectSong (int index)
         e.song = std::move (sg);
     }
     curSong = index;
+    loadingIndex = -1;
+    wantedClip.store (nullptr);
     wantedSong.store (e.song.get());
 }
 
@@ -401,6 +515,8 @@ juce::File BellafrateProcessor::writeSoundReport() const
 
 void BellafrateProcessor::timerCallback()
 {
+    collectLoaded();
+    releaseUnusedClips();
     // fine di una base: si prepara la successiva della playlist e, con AUTO, parte
     if (const int e = shown.songEnds.load(); e != seenEnds)
     {
@@ -451,7 +567,8 @@ void BellafrateProcessor::playlistSelect (int i, bool play)
     if (wasPlaying && ! play) sendSongCommand (SongCmd::Stop);
     if (addSongFile (juce::File (playlistPaths[i])).isNotEmpty()) return;
     playPos = i;
-    if (play) sendSongCommand (SongCmd::PlayStop);   // il cambio di base ferma la vecchia, il comando fa partire la nuova
+    if (play && loadingIndex >= 0) playWhenLoaded = true;      // base audio ancora in decodifica
+    else if (play) sendSongCommand (SongCmd::PlayStop);   // il cambio di base ferma la vecchia, il comando fa partire la nuova
     playlistChanged();
 }
 
@@ -520,6 +637,7 @@ void BellafrateProcessor::prepareToPlay (double sampleRate, int)
     lastGm = nullptr;
     sentVol.fill (-1);
     outBuf.ensureSize (32768);
+    audioPlayer.prepare (sampleRate, juce::jmax (getBlockSize(), 512));
 }
 
 Settings BellafrateProcessor::readSettings() const noexcept
@@ -550,7 +668,8 @@ void BellafrateProcessor::pollTriggers (int sample) noexcept
         const bool v = raw.songTrig[t]->load() > 0.5f;
         if (v && ! lastSongTrig[(size_t) t])
         {
-            if (t == 0) player.command (SongCmd::PlayStop, sample, sink);
+            if (t == 0 && audioPlayer.clip() != nullptr) audioPlayer.toggle();
+            else if (t == 0) player.command (SongCmd::PlayStop, sample, sink);
             else stepRequest.fetch_add (t == 1 ? 1 : -1);
         }
         lastSongTrig[(size_t) t] = v;
@@ -589,6 +708,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     {
         engine.panic (0, sink);
         player.command (SongCmd::Stop, 0, sink);
+        audioPlayer.stop();
         sounds.panic();
         if (gm != nullptr) gm->panic();
         sink.n = 0;
@@ -618,16 +738,29 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     pollTriggers (0);
     {
         if (const Song* ws = wantedSong.load(); ws != player.song()) player.setSong (ws, 0, sink);
+        audioPlayer.setClip (wantedClip.load());
         auto run = [this] (int v)
         {
             if (v >= 100)
             {
                 // una base che parte ferma l'arranger
-                if (v == (int) SongCmd::PlayStop && ! player.playing() && engine.status().playing) engine.command (Cmd::Stop, 0, sink);
-                player.command ((SongCmd) v, 0, sink);
+                const bool songOn = player.playing() || audioPlayer.playing();
+                if (v == (int) SongCmd::PlayStop && ! songOn && engine.status().playing) engine.command (Cmd::Stop, 0, sink);
+                if (audioPlayer.clip() != nullptr)
+                {
+                    if (v == (int) SongCmd::PlayStop) audioPlayer.toggle();
+                    else if (v == (int) SongCmd::Pause) audioPlayer.pause();
+                    else if (v == (int) SongCmd::Stop) audioPlayer.stop();
+                    else if (v == (int) SongCmd::Rewind) audioPlayer.rewind();
+                }
+                else player.command ((SongCmd) v, 0, sink);
                 return;
             }
-            if ((v == (int) Cmd::StartStop || v == (int) Cmd::Start) && player.playing() && ! engine.status().playing) player.command (SongCmd::Stop, 0, sink);
+            if ((v == (int) Cmd::StartStop || v == (int) Cmd::Start) && ! engine.status().playing)
+            {
+                if (player.playing()) player.command (SongCmd::Stop, 0, sink);
+                audioPlayer.stop();
+            }
             engine.command ((Cmd) v, 0, sink);
         };
         const auto scope = cmdFifo.read (cmdFifo.getNumReady());
@@ -825,6 +958,12 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         if (gm != nullptr) gm->render (L + rendered, R + rendered, n - rendered);
         else sounds.render (L + rendered, R + rendered, n - rendered);
     }
+    if (audioPlayer.playing())
+    {
+        // la base audio va sempre all'uscita audio; VOLUME BASE e VOLUME generale come per i suoni interni
+        const float g = raw.songLevel->load() / 0.8f * raw.master->load() / 0.8f;
+        audioPlayer.run (L, R, n, (double) raw.songSpeed->load(), iv (raw.transpose), g);
+    }
     midi.swapWith (out);
     lastMidiOn = midiOn;
 
@@ -834,8 +973,12 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     shown.bar = st.bar; shown.beat = st.beat;
     shown.chordRoot = st.chord.root; shown.chordType = st.chord.type; shown.chordBass = st.chord.bass; shown.chordValid = st.chord.valid;
     shown.activity = shown.activity.load() | activity;
-    shown.songPlaying = player.playing(); shown.songPaused = player.paused();
-    shown.songEnds = player.endings();
+    const bool audioMode = audioPlayer.clip() != nullptr;
+    shown.songIsAudio = audioMode;
+    shown.clipInUse = audioPlayer.clip();
+    shown.audioPos = audioPlayer.position(); shown.audioLen = audioPlayer.length();
+    shown.songPlaying = player.playing() || audioPlayer.playing(); shown.songPaused = audioMode ? audioPlayer.paused() : player.paused();
+    shown.songEnds = player.endings() + audioPlayer.endings();
     shown.songSyllable = player.syllable(); shown.songPos = player.position(); shown.songBpm = player.bpm() * raw.songSpeed->load();
 }
 

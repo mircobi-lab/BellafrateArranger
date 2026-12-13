@@ -57,8 +57,26 @@ target_link_libraries(bfa_gm PUBLIC bfa_engine libfluidsynth-OBJ)
 target_include_directories(bfa_gm PUBLIC "${fluidsynth_SOURCE_DIR}/include" "${fluidsynth_BINARY_DIR}/include")
 target_compile_definitions(bfa_gm PUBLIC FLUIDSYNTH_NOT_A_DLL)
 
+# Rubber Band 4.0.0 (GPL 2 o successive): velocità e tonalità delle basi audio, versione a file unico
+set(RUBBERBAND_DIR "" CACHE PATH "Percorso di una copia locale di Rubber Band")
+if(RUBBERBAND_DIR AND EXISTS "${RUBBERBAND_DIR}/single/RubberBandSingle.cpp")
+    set(rubberband_SOURCE_DIR "${RUBBERBAND_DIR}")
+else()
+    FetchContent_Declare(rubberband
+        GIT_REPOSITORY https://github.com/breakfastquay/rubberband.git
+        GIT_TAG v4.0.0
+        GIT_SHALLOW ON)
+    FetchContent_MakeAvailable(rubberband)   # niente CMakeLists dentro: scarica soltanto
+endif()
+add_library(bfa_audio STATIC Source/engine/AudioPlayer.cpp "${rubberband_SOURCE_DIR}/single/RubberBandSingle.cpp")
+target_include_directories(bfa_audio PUBLIC "${rubberband_SOURCE_DIR}" Source/engine)
+set_target_properties(bfa_audio PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_definitions(bfa_audio PRIVATE _USE_MATH_DEFINES NOMINMAX)
+endif()
+
 add_executable(arranger_test tools/arranger_test.cpp)
-target_link_libraries(arranger_test PRIVATE bfa_gm)
+target_link_libraries(arranger_test PRIVATE bfa_gm bfa_audio)
 target_compile_definitions(arranger_test PRIVATE BFA_WITH_GM=1)
 
 option(BFA_ENGINE_ONLY "Compila solo il motore e i test (senza JUCE)" OFF)
@@ -112,6 +130,7 @@ set(BFA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp)
 target_sources(BellafrateArranger PRIVATE ${BFA_SOURCES})
 
 target_compile_definitions(BellafrateArranger PUBLIC
+    JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_JACK=0
@@ -122,6 +141,7 @@ target_compile_definitions(BellafrateArranger PUBLIC
 target_link_libraries(BellafrateArranger
     PRIVATE
         bfa_gm
+        bfa_audio
         BellafrateStyles
         juce::juce_audio_utils
     PUBLIC
@@ -134,7 +154,7 @@ if(BFA_SNAPSHOT)
     juce_add_gui_app(BfaSnapshot PRODUCT_NAME "BfaSnapshot")
     mbstudio_ui_add(BfaSnapshot)
     target_sources(BfaSnapshot PRIVATE tools/snapshot.cpp ${BFA_SOURCES})
-    target_compile_definitions(BfaSnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    target_compile_definitions(BfaSnapshot PRIVATE JUCE_USE_MP3AUDIOFORMAT=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JucePlugin_Name="BellafrateArranger" JucePlugin_IsSynth=1 JucePlugin_WantsMidiInput=1 JucePlugin_ProducesMidiOutput=1 JucePlugin_IsMidiEffect=0)
-    target_link_libraries(BfaSnapshot PRIVATE bfa_gm BellafrateStyles juce::juce_audio_utils)
+    target_link_libraries(BfaSnapshot PRIVATE bfa_gm bfa_audio BellafrateStyles juce::juce_audio_utils)
 endif()

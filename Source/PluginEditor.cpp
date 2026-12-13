@@ -141,7 +141,7 @@ public:
         };
         addFile.onClick = [this]
         {
-            chooser = std::make_unique<juce::FileChooser> ("Aggiungi basi alla playlist", userSongFolder(), "*.mid;*.midi;*.kar");
+            chooser = std::make_unique<juce::FileChooser> ("Aggiungi basi alla playlist", userSongFolder(), songWildcard());
             chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
                                   [this] (const juce::FileChooser& fc) { for (auto& f : fc.getResults()) proc.playlistAdd (f); });
         };
@@ -404,7 +404,7 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     songFolder.setTooltip ("Apre la cartella delle basi: quelle che metti qui compaiono nell'elenco");
     songLoad.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> ("Carica una base MIDI o karaoke", userSongFolder(), "*.mid;*.midi;*.kar");
+        chooser = std::make_unique<juce::FileChooser> ("Carica una base: MIDI, karaoke o audio", userSongFolder(), songWildcard());
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
         {
             const auto f = fc.getResult();
@@ -578,7 +578,8 @@ void BellafrateEditor::timerCallback()
     songPause.setToggleState (s.songPaused.load() && flash, juce::dontSendNotification);
     if (proc.numSongs() != lastSongCount || (proc.currentSong() >= 0 && songBox.getSelectedId() != proc.currentSong() + 1)) refreshSongs();
     {
-        const int st = (s.songPlaying.load() ? 1 : 0) | (s.songPaused.load() ? 2 : 0) | (s.songSyllable.load() + 1) << 2 ^ ((int) s.songPos.load() << 20);
+        if (proc.songLoading()) { message = "CARICO LA BASE AUDIO..."; messageTicks = 6; }
+        const int st = ((int) (s.audioPos.load() * 4) << 8) ^ (s.songPlaying.load() ? 1 : 0) | (s.songPaused.load() ? 2 : 0) | (s.songSyllable.load() + 1) << 2 ^ ((int) s.songPos.load() << 20);
         if (st != lastSongState) { lastSongState = st; repaint (display); }
     }
     if (panicFlash > 0) { --panicFlash; panicButton.setToggleState (panicFlash > 0, juce::dontSendNotification); }
@@ -612,6 +613,44 @@ void BellafrateEditor::paintDisplay (juce::Graphics& g, juce::Rectangle<float> r
     auto& s = proc.shown;
     auto in = r.reduced (16, 10);
     const bool songMode = s.songPlaying.load();
+    if (songMode && s.songIsAudio.load())
+    {
+        // base audio: titolo, tempo trascorso e totale, barra, velocità e tonalità
+        auto right = in.removeFromRight (180);
+        auto left = in.withTrimmedRight (16);
+        juce::String head ("BASE AUDIO");
+        if (proc.playlistPos() >= 0) head << "   PLAYLIST " << (proc.playlistPos() + 1) << " DI " << proc.playlist().size();
+        ui::paintPrinted (g, left.removeFromTop (18), head, 14.f, juce::Justification::centredLeft, C::printDim);
+        g.setColour (C::print);
+        g.setFont (ui::Fonts::display (30.f));
+        const juce::String title = proc.currentSong() >= 0 ? proc.songEntry (proc.currentSong()).name : juce::String();
+        g.drawFittedText (ui::upper (title), left.removeFromTop (36).toNearestInt(), juce::Justification::centredLeft, 1);
+        auto mmss = [] (double t) { const int x = (int) std::floor (juce::jmax (0.0, t)); return juce::String (x / 60) + ":" + juce::String (x % 60).paddedLeft ('0', 2); };
+        const double pos = s.audioPos.load(), len = s.audioLen.load();
+        left.removeFromTop (8);
+        g.setFont (ui::Fonts::thin (44.f));
+        g.drawText (mmss (pos) + " / " + mmss (len), left.removeFromTop (48), juce::Justification::centredLeft, false);
+        auto bar = left.removeFromTop (10).withTrimmedTop (4).withWidth (juce::jmin (left.getWidth(), 520.f));
+        g.setColour (C::recessEdge);
+        g.fillRect (bar);
+        g.setColour (s.songPaused.load() ? C::ledAmber : C::ledGreen);
+        g.fillRect (bar.withWidth (len > 0 ? bar.getWidth() * (float) juce::jlimit (0.0, 1.0, pos / len) : 0.f));
+        g.setColour (C::recessEdge);
+        g.drawVerticalLine ((int) right.getX(), right.getY() + 4, right.getBottom() - 4);
+        right.removeFromLeft (16);
+        const int speed = juce::roundToInt (proc.params.getRawParameterValue ("songspeed")->load() * 100.f);
+        const int tr = juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load());
+        ui::paintPrinted (g, right.removeFromTop (18), juce::String::fromUTF8 ("VELOCITÀ"), 14.f, juce::Justification::centredLeft, C::printDim);
+        g.setColour (C::print);
+        g.setFont (ui::Fonts::thin (44.f));
+        g.drawText (juce::String (speed) + "%", right.removeFromTop (48), juce::Justification::centredLeft, false);
+        ui::paintPrinted (g, right.removeFromTop (18), "TONO", 14.f, juce::Justification::centredLeft, C::printDim);
+        g.setColour (C::print);
+        g.setFont (ui::Fonts::bold (24.f));
+        g.drawText ((tr > 0 ? "+" : "") + juce::String (tr) + (tr == 1 || tr == -1 ? " SEMITONO" : " SEMITONI"), right.removeFromTop (30), juce::Justification::centredLeft, false);
+        if (s.songPaused.load()) ui::paintPrinted (g, right.removeFromTop (20), "PAUSA", 16.f, juce::Justification::centredLeft, C::ledAmber);
+        return;
+    }
     if (songMode)
     {
         // base in corso: testo al posto di accordo e stile, a destra tempo e battuta della base

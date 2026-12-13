@@ -5,6 +5,7 @@
 #include "Arranger.h"
 #include "TestSounds.h"
 #include "Song.h"
+#include "AudioPlayer.h"
 #if BFA_WITH_GM
 #include "GmSynth.h"
 #endif
@@ -185,6 +186,43 @@ void writeWav (const char* path, const std::vector<float>& L, const std::vector<
 }
 }
 
+// WAV PCM 16/24 bit o float 32, mono o stereo: basta per le prove
+static bool readWav (const char* path, AudioClip& c)
+{
+    std::ifstream f (path, std::ios::binary);
+    std::vector<uint8_t> d ((std::istreambuf_iterator<char> (f)), {});
+    if (d.size() < 44 || std::memcmp (d.data(), "RIFF", 4) != 0) return false;
+    int ch = 0, bits = 0, fmt = 0;
+    size_t p = 12;
+    auto u16 = [&] (size_t o) { return (int) (d[o] | d[o + 1] << 8); };
+    auto u32 = [&] (size_t o) { return (uint32_t) (d[o] | d[o + 1] << 8 | d[o + 2] << 16 | (uint32_t) d[o + 3] << 24); };
+    while (p + 8 <= d.size())
+    {
+        const uint32_t len = u32 (p + 4);
+        if (std::memcmp (&d[p], "fmt ", 4) == 0) { fmt = u16 (p + 8); ch = u16 (p + 10); c.sampleRate = u32 (p + 12); bits = u16 (p + 22); }
+        if (std::memcmp (&d[p], "data", 4) == 0 && ch > 0)
+        {
+            const int bps = bits / 8;
+            const size_t n = std::min ((size_t) len, d.size() - p - 8) / (size_t) (bps * ch);
+            c.left.resize (n); c.right.resize (n);
+            for (size_t i = 0; i < n; ++i)
+                for (int k = 0; k < std::min (ch, 2); ++k)
+                {
+                    const size_t o = p + 8 + (i * (size_t) ch + (size_t) k) * (size_t) bps;
+                    float v = 0;
+                    if (fmt == 3 && bits == 32) { uint32_t u = u32 (o); std::memcpy (&v, &u, 4); }
+                    else if (bits == 16) v = (int16_t) u16 (o) / 32768.f;
+                    else if (bits == 24) v = ((int32_t) (u32 (o - 1) & 0xffffff00)) / 2147483648.f;
+                    (k == 0 ? c.left : c.right)[i] = v;
+                }
+            if (ch == 1) c.right = c.left;
+            return n > 0;
+        }
+        p += 8 + len + (len & 1);
+    }
+    return false;
+}
+
 int main (int argc, char** argv)
 {
     if (argc >= 2 && std::strcmp (argv[1], "check") == 0) { checks(); return failures ? 1 : 0; }
@@ -300,6 +338,44 @@ int main (int argc, char** argv)
         return 0;
     }
 #endif
+    if (argc >= 4 && std::strcmp (argv[1], "audio") == 0)
+    {
+        // audio <in.wav> <out.wav> [velocità] [semitoni] [rate host]: base audio passata dal lettore
+        AudioClip clip;
+        if (! readWav (argv[2], clip)) { std::printf ("WAV non leggibile: %s\n", argv[2]); return 1; }
+        const double speed = argc >= 5 ? std::atof (argv[4]) : 1.0;
+        const int semis = argc >= 6 ? std::atoi (argv[5]) : 0;
+        const double host = argc >= 7 ? std::atof (argv[6]) : clip.sampleRate;
+        const int block = 512;
+        AudioPlayer pl;
+        pl.prepare (host, block);
+        pl.setClip (&clip);
+        pl.play();
+        std::vector<float> L, R, bl ((size_t) block), br ((size_t) block);
+        int blocks = 0;
+        const int ends0 = pl.endings();
+        while (pl.playing() && blocks < 100000)
+        {
+            std::fill (bl.begin(), bl.end(), 0.f);
+            std::fill (br.begin(), br.end(), 0.f);
+            pl.run (bl.data(), br.data(), block, speed, semis, 1.f);
+            L.insert (L.end(), bl.begin(), bl.end());
+            R.insert (R.end(), br.begin(), br.end());
+            ++blocks;
+        }
+        // durata attesa e frequenza misurata con gli attraversamenti dello zero nel tratto centrale
+        const double expect = clip.seconds() / speed, got = L.size() / host;
+        int zc = 0;
+        const size_t a = L.size() / 4, b = L.size() * 3 / 4;
+        for (size_t i = a + 1; i < b; ++i) if ((L[i - 1] < 0) != (L[i] < 0)) ++zc;
+        const double hz = zc / 2.0 / ((b - a) / host);
+        std::printf ("%s: %.2f s a velocità %.2f, %+d semitoni, host %.0f Hz -> %.2f s (attesi %.2f), frequenza centrale %.1f Hz, %s, fine segnalata %d\n",
+                     argv[2], clip.seconds(), speed, semis, host, got, expect, hz, pl.stretching() ? "Rubber Band" : "diretto", pl.endings() - ends0);
+        CHECK (std::abs (got - expect) < 0.1, "durata %.3f invece di %.3f", got, expect);
+        CHECK (pl.endings() - ends0 == 1, "fine non segnalata");
+        writeWav (argv[3], L, R, (int) host);
+        return failures ? 1 : 0;
+    }
     if (argc >= 3 && std::strcmp (argv[1], "song") == 0)
     {
         std::ifstream f (argv[2], std::ios::binary);

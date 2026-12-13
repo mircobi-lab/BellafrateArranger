@@ -6,6 +6,7 @@
 #include "TestSounds.h"
 #include "GmSynth.h"
 #include "Song.h"
+#include "AudioPlayer.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -23,8 +24,14 @@ enum Dest { DestInternal = 0, DestMidi = 1, DestBoth = 2 };
 struct SongEntry
 {
     juce::String name, path;
-    std::unique_ptr<Song> song;
+    bool audio = false;                    // WAV, MP3, AIFF, FLAC, OGG
+    std::unique_ptr<Song> song;            // base MIDI, letta quando serve
+    std::shared_ptr<AudioClip> clip;       // base audio decodificata (si libera quando non serve più)
 };
+
+// estensioni delle basi
+juce::String songWildcard();
+bool isAudioSong (const juce::File&);
 
 juce::File userSongFolder();
 
@@ -85,6 +92,7 @@ public:
     int currentSong() const { return curSong; }
     void selectSong (int index);
     juce::String addSongFile (const juce::File&);
+    bool songLoading() const noexcept { return loadingIndex >= 0; }
     void rescanSongs();
     void sendSongCommand (bfa::SongCmd c) { sendCommand ((bfa::Cmd) (int) c); }
 
@@ -130,6 +138,9 @@ public:
         std::atomic<int> songSyllable { -1 };
         std::atomic<double> songPos { 0 }, songBpm { 0 };
         std::atomic<int> songEnds { 0 };
+        std::atomic<bool> songIsAudio { false };
+        std::atomic<double> audioPos { 0 }, audioLen { 0 };
+        std::atomic<const bfa::AudioClip*> clipInUse { nullptr };
     } shown;
 
     juce::AudioProcessorValueTreeState params;
@@ -154,6 +165,20 @@ private:
 
     bfa::Arranger engine;
     bfa::SongPlayer player;
+    bfa::AudioPlayer audioPlayer;
+    std::atomic<const bfa::AudioClip*> wantedClip { nullptr };
+    // decodifica delle basi audio in un thread a parte; il risultato lo raccoglie timerCallback
+    juce::AudioFormatManager formats;
+    juce::CriticalSection readyLock;
+    std::vector<std::pair<juce::String, std::shared_ptr<bfa::AudioClip>>> ready;
+    juce::StringArray loadingPaths;
+    int loadingIndex = -1;          // base scelta che sta ancora caricando
+    bool playWhenLoaded = false;
+    // dichiarato dopo ciò che i lavori usano: viene distrutto (e aspetta i lavori) per primo
+    juce::ThreadPool loader { juce::ThreadPoolOptions{}.withThreadName ("BFA basi audio").withNumberOfThreads (1) };
+    void loadAudioAsync (const juce::String& path);
+    void collectLoaded();
+    void releaseUnusedClips();
     std::vector<bfa::SongEntry> songs;
     int curSong = -1;
     std::atomic<const bfa::Song*> wantedSong { nullptr };
