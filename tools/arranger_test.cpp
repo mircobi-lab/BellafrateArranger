@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -224,7 +225,18 @@ int main (int argc, char** argv)
         if (argc >= 5)
         {
             std::string err;
-            gm = GmSynth::create (argv[4], sr, err);
+            std::vector<std::string> banks { argv[4] };
+            for (int a = 5; a < argc && a < 8; ++a) banks.push_back (argv[a]);
+            gm = GmSynth::create (banks, sr, err);
+            // BFA_BANKS=parte:banco,... (es. 2:1 = basso dal secondo banco)
+            if (const char* m = std::getenv ("BFA_BANKS"))
+                for (std::string t = m; ! t.empty();)
+                {
+                    const auto c = t.find (','); const std::string one = t.substr (0, c);
+                    const auto k = one.find (':');
+                    if (k != std::string::npos) gm->setBank (std::atoi (one.substr (0, k).c_str()), std::atoi (one.substr (k + 1).c_str()));
+                    t = c == std::string::npos ? "" : t.substr (c + 1);
+                }
             if (gm == nullptr) { std::printf ("SoundFont: %s\n", err.c_str()); return 1; }
             gm->setMaster (1.0f);
             render = [&] (float* l, float* r, int k) { gm->render (l, r, k); };

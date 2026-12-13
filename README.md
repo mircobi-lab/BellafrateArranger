@@ -18,12 +18,14 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Legge gli stili Yamaha .sty (SFF1 e SFF2) con le loro regole di trasposizione.
 - Suoni GM/GS/XG con FluidSynth: dentro il pacchetto c'è il SoundFont GeneralUser GS (261 strumenti, 13 kit di batteria), con riverbero e chorus comandati dallo stile. Con SOUNDFONT si carica qualsiasi altro .sf2.
 - Suono della mano destra e della sinistra scelto tra i 128 General MIDI.
+- Fino a quattro SoundFont caricati insieme (tasto SOUNDFONT, BANCO 1-4). In PARTI ogni parte sceglie il suo banco: per esempio chitarre da un banco, batteria e archi da un altro. I SoundFont restano sul tuo computer, nei pacchetti c'è solo GeneralUser GS.
 - Tasto PARTI: per ogni parte suono interno, uscita MIDI o tutte e due, il canale MIDI, e il suono (quello dello stile oppure uno dei 128 GM, per batteria e percussioni uno dei 13 kit). Nel mixer, sotto ogni fader, si legge INT, MIDI o INT + MIDI; l'asterisco indica un suono cambiato.
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
 
 ## Usarlo
 
-**Suoni.** Parte da solo il primo .sf2 che trova in `Documenti/MBStudio91/BellafrateArranger/Suoni`, altrimenti GeneralUser GS. I file .sf3 compressi per ora non si leggono.
+**Suoni.** I SoundFont grandi (anche 500 MB) vanno bene: FluidSynth li tiene in memoria, e ogni istanza del plugin li carica di nuovo. Non caricarli su GitHub: oltre al limite di 100 MB per file, i campioni dei banchi commerciali non si possono distribuire.
+Parte da solo il primo .sf2 che trova in `Documenti/MBStudio91/BellafrateArranger/Suoni`, altrimenti GeneralUser GS. I file .sf3 compressi per ora non si leggono.
 
 **Stili.** Quelli che metti in `Documenti/MBStudio91/BellafrateArranger/Stili` compaiono nell'elenco. CARICA apre un file qualsiasi.
 Come scrivere uno stile: [docs/FORMATO-STILI.md](docs/FORMATO-STILI.md).

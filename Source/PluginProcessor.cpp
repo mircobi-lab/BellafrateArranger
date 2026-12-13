@@ -80,6 +80,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { partParam ("vol", p), 1 }, String ("Volume ") + partName (p), NormalisableRange<float> (0.f, 1.f), 0.8f, percent));
         l.add (std::make_unique<AudioParameterInt> (ParameterID { partParam ("ch", p), 1 }, String ("Canale MIDI ") + partName (p), 1, 16, defaultChannel[p]));
         if (p < NumParts) B (partParam ("mute", p), String ("Mute ") + partName (p), false);
+        l.add (std::make_unique<AudioParameterChoice> (ParameterID { partParam ("bank", p), 1 }, String ("Banco ") + partName (p),
+                                                       StringArray { "BANCO 1", "BANCO 2", "BANCO 3", "BANCO 4" }, 0));
         l.add (std::make_unique<AudioParameterChoice> (ParameterID { partParam ("dest", p), 1 }, String ("Uscita ") + partName (p),
                                                        StringArray { "INTERNO", "MIDI", "INTERNO + MIDI" }, 0));
         if (p < NumParts)
@@ -117,10 +119,12 @@ BellafrateProcessor::BellafrateProcessor()
         raw.vol[(size_t) p] = g (partParam ("vol", p));
         raw.ch[(size_t) p] = g (partParam ("ch", p));
         raw.dest[(size_t) p] = g (partParam ("dest", p));
+        raw.bank[(size_t) p] = g (partParam ("bank", p));
         if (p < NumParts) { raw.mute[(size_t) p] = g (partParam ("mute", p)); raw.voice[(size_t) p] = g (partParam ("voice", p)); }
     }
     lastVoice.fill (-1);
     lastDest.fill (-1);
+    lastBank.fill (-1);
     for (int t = 0; t < numTriggers; ++t) raw.trig[(size_t) t] = g (triggerIds[t]);
 
     // MIDI Learn: banco A i comandi principali, B le variazioni, C i volumi, D le impostazioni
@@ -158,23 +162,46 @@ juce::File BellafrateProcessor::bundledSoundFont()
     return {};
 }
 
-juce::String BellafrateProcessor::loadSoundFont (const juce::File& f)
+juce::String BellafrateProcessor::rebuildSynth (std::array<juce::File, GmSynth::maxBanks> files)
 {
+    std::vector<std::string> paths;
+    for (auto& f : files) paths.push_back (f.existsAsFile() ? f.getFullPathName().toStdString() : std::string());
     std::string err;
-    auto g = GmSynth::create (f.getFullPathName().toStdString(), sr, err);
+    auto g = GmSynth::create (paths, sr, err);
     if (g == nullptr) return juce::String::fromUTF8 (err.c_str());
+    juce::String bad;
+    for (int i = 1; i < GmSynth::maxBanks; ++i)
+        if (! paths[(size_t) i].empty() && ! g->hasBank (i)) { bad = "BANCO " + juce::String (i + 1) + ": " + juce::String::fromUTF8 (g->bankError (i).c_str()); files[(size_t) i] = juce::File(); }
     // libera i sintetizzatori che il thread audio non usa più
     for (auto it = gmPool.begin(); it != gmPool.end();)
         if (it->get() != gmActive.load() && it->get() != gmInUse.load()) it = gmPool.erase (it); else ++it;
     gmActive.store (g.get());
     gmPool.push_back (std::move (g));
-    soundFontFile = f;
-    return {};
+    soundFontFiles = files;
+    return bad;
 }
 
-juce::String BellafrateProcessor::soundFontName() const
+juce::String BellafrateProcessor::loadSoundFont (const juce::File& f, int bank)
 {
-    return gmActive.load() != nullptr ? soundFontFile.getFileNameWithoutExtension() : juce::String();
+    if (bank < 0 || bank >= GmSynth::maxBanks) return "banco non valido";
+    if (bank > 0 && gmActive.load() == nullptr) return "carica prima il banco 1";
+    auto files = soundFontFiles;
+    files[(size_t) bank] = f;
+    return rebuildSynth (files);
+}
+
+juce::String BellafrateProcessor::removeSoundFont (int bank)
+{
+    if (bank <= 0 || bank >= GmSynth::maxBanks) return "il banco 1 non si toglie: caricane un altro al suo posto";
+    auto files = soundFontFiles;
+    files[(size_t) bank] = juce::File();
+    return rebuildSynth (files);
+}
+
+juce::String BellafrateProcessor::soundFontName (int bank) const
+{
+    if (gmActive.load() == nullptr || bank < 0 || bank >= GmSynth::maxBanks) return {};
+    return soundFontFiles[(size_t) bank].existsAsFile() ? soundFontFiles[(size_t) bank].getFileNameWithoutExtension() : juce::String();
 }
 
 void BellafrateProcessor::loadFactoryStyles()
@@ -266,7 +293,7 @@ void BellafrateProcessor::prepareToPlay (double sampleRate, int)
     sr = sampleRate;
     sounds.prepare (sampleRate);
     if (auto* g = gmActive.load(); g != nullptr && std::abs (g->sampleRate() - sampleRate) > 1.0)
-        loadSoundFont (soundFontFile);     // FluidSynth lavora alla frequenza con cui è stato creato
+        rebuildSynth (soundFontFiles);     // FluidSynth lavora alla frequenza con cui è stato creato
     lastGm = nullptr;
     sentVol.fill (-1);
     outBuf.ensureSize (32768);
@@ -312,7 +339,13 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     out.clear();
     GmSynth* gm = gmActive.load();
     gmInUse.store (gm);
-    if (gm != lastGm) { lastGm = gm; lastRightVoice = lastLowerVoice = -1; lastVoice.fill (-1); sentVol.fill (-1); }
+    if (gm != lastGm) { lastGm = gm; lastRightVoice = lastLowerVoice = -1; lastVoice.fill (-1); lastBank.fill (-1); sentVol.fill (-1); }
+    if (gm != nullptr)
+        for (int part = 0; part < NumOutParts; ++part)
+        {
+            const int b = iv (raw.bank[(size_t) part]);
+            if (b != lastBank[(size_t) part]) { lastBank[(size_t) part] = b; gm->setBank (part, gm->hasBank (b) ? b : 0); }
+        }
     if (! internalOn && lastInternal) { sounds.panic(); if (gm != nullptr) gm->panic(); }
     if (! midiOn && lastMidiOn)
         for (int c = 1; c <= 16; ++c) out.addEvent (juce::MidiMessage::allNotesOff (c), 0);
@@ -534,7 +567,10 @@ void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
         xml.setAttribute ("style", library[(size_t) current].name);
         xml.setAttribute ("source", library[(size_t) current].source);
     }
-    if (gmActive.load() != nullptr) xml.setAttribute ("soundfont", soundFontFile.getFullPathName());
+    if (gmActive.load() != nullptr)
+        for (int i = 0; i < GmSynth::maxBanks; ++i)
+            if (soundFontFiles[(size_t) i].existsAsFile())
+                xml.setAttribute (i == 0 ? juce::String ("soundfont") : "soundfont" + juce::String (i + 1), soundFontFiles[(size_t) i].getFullPathName());
     auto* files = xml.createNewChildElement ("FILES");
     for (auto& e : library)
         if (e.source != "MBSTUDIO91") files->createNewChildElement ("FILE")->setAttribute ("path", e.source);
@@ -553,7 +589,17 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
             for (auto& e : library) known = known || e.source == file.getFullPathName();
             if (! known && file.existsAsFile()) { const int keep = current; addStyleFile (file); current = keep; }
         }
-    if (const juce::File sf (xml->getStringAttribute ("soundfont")); sf.existsAsFile() && sf != soundFontFile) loadSoundFont (sf);
+    {
+        auto files = soundFontFiles;
+        bool changed = false;
+        for (int i = 0; i < GmSynth::maxBanks; ++i)
+        {
+            const juce::File f (xml->getStringAttribute (i == 0 ? juce::String ("soundfont") : "soundfont" + juce::String (i + 1)));
+            if (i == 0 && ! f.existsAsFile()) continue;          // banco 1 mancante: resta quello di ora
+            if (f != files[(size_t) i]) { files[(size_t) i] = f.existsAsFile() ? f : juce::File(); changed = true; }
+        }
+        if (changed) rebuildSynth (files);
+    }
     if (auto* c = xml->getChildByName (params.state.getType()))
     {
         auto tree = juce::ValueTree::fromXml (*c);

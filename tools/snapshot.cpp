@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../Source/PluginProcessor.h"
+#include <functional>
 
 int main (int argc, char** argv)
 {
@@ -25,6 +26,13 @@ int main (int argc, char** argv)
         proc.params.getParameter ("voice_2")->setValueNotifyingHost (proc.params.getParameter ("voice_2")->convertTo0to1 (37));
         proc.params.getParameter ("voice_1")->setValueNotifyingHost (proc.params.getParameter ("voice_1")->convertTo0to1 (10));
     }
+    if (const char* b2 = std::getenv ("BFA_BANK2"))
+    {
+        const auto err = proc.loadSoundFont (juce::File (b2), 1);
+        std::printf ("banco 2: %s %s\n", proc.soundFontName (1).toRawUTF8(), err.toRawUTF8());
+        auto* bp = proc.params.getParameter ("bank_3");
+        bp->setValueNotifyingHost (bp->convertTo0to1 (1));
+    }
     float pk = 0;
     int outEvents = 0;
     for (int i = 0; i < 300; ++i)
@@ -38,6 +46,21 @@ int main (int argc, char** argv)
     std::printf ("picco %.3f, eventi MIDI in uscita %d, soundfont %s\n", pk, outEvents, proc.soundFontName().toRawUTF8());
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+    if (std::getenv ("BFA_PANEL"))
+    {
+        // mostra la finestra PARTI sul desktop virtuale: la foto la fa uno strumento esterno
+        ed->addToDesktop (0);
+        ed->setVisible (true);
+        std::function<juce::Button* (juce::Component&)> find = [&] (juce::Component& c) -> juce::Button*
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == "PARTI") return b;
+            for (auto* ch : c.getChildren()) if (auto* r = find (*ch)) return r;
+            return nullptr;
+        };
+        if (auto* b = find (*ed)) b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (6000);
+        return 0;
+    }
     juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "pannello.png"));
     out.deleteFile();
     juce::FileOutputStream os (out);

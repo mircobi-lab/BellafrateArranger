@@ -17,7 +17,7 @@ const int stripOrder[NumOutParts] = { Drum, Perc, Bass, Acc1, Acc2, Pad, Phr1, P
 class PartsPanel : public juce::Component
 {
 public:
-    explicit PartsPanel (juce::AudioProcessorValueTreeState& s)
+    PartsPanel (juce::AudioProcessorValueTreeState& s, const juce::StringArray& bankNames)
     {
         for (int i = 0; i < NumOutParts; ++i)
         {
@@ -32,6 +32,7 @@ public:
                 return c;
             };
             Row r;
+            r.bank = add (bankNames, partParam ("bank", p), 1);
             r.dest = add ({ "INTERNO", "MIDI", "INTERNO + MIDI" }, partParam ("dest", p), 1);
             if (p < NumParts) r.voice = add (voiceChoices (p), partParam ("voice", p), 1);
             juce::StringArray chans;
@@ -40,20 +41,21 @@ public:
             r.name = stripNames[i];
             rows.push_back (r);
         }
-        setSize (640, 58 + NumOutParts * 32);
+        setSize (808, 58 + NumOutParts * 32);
     }
     void paint (juce::Graphics& g) override
     {
         ui::paintChassis (g, getLocalBounds());
         ui::paintChip (g, { 12.f, 8.f, 120.f, 18.f }, "PARTI");
-        ui::paintPrinted (g, { 120.f, 32.f, 150.f, 18.f }, "USCITA", 14.f, juce::Justification::centredLeft, C::printDim);
-        ui::paintPrinted (g, { 280.f, 32.f, 260.f, 18.f }, "SUONO", 14.f, juce::Justification::centredLeft, C::printDim);
-        ui::paintPrinted (g, { 548.f, 32.f, 90.f, 18.f }, "CANALE MIDI", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 120.f, 32.f, 160.f, 18.f }, "BANCO", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 288.f, 32.f, 150.f, 18.f }, "USCITA", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 448.f, 32.f, 260.f, 18.f }, "SUONO", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 716.f, 32.f, 90.f, 18.f }, "CANALE MIDI", 14.f, juce::Justification::centredLeft, C::printDim);
         for (size_t i = 0; i < rows.size(); ++i)
         {
             ui::paintPrinted (g, { 12.f, 54.f + (float) i * 32.f, 104.f, 26.f }, rows[i].name, 15.f);
             if (rows[i].voice == nullptr)
-                ui::paintPrinted (g, { 280.f, 54.f + (float) i * 32.f, 260.f, 26.f }, "SCELTO IN SUONO DESTRA / SINISTRA", 13.f, juce::Justification::centredLeft, C::printDim);
+                ui::paintPrinted (g, { 448.f, 54.f + (float) i * 32.f, 260.f, 26.f }, "SCELTO IN SUONO DESTRA / SINISTRA", 13.f, juce::Justification::centredLeft, C::printDim);
         }
     }
     void resized() override
@@ -61,13 +63,14 @@ public:
         for (size_t i = 0; i < rows.size(); ++i)
         {
             const int y = 54 + (int) i * 32;
-            rows[i].dest->setBounds (120, y, 150, 26);
-            if (rows[i].voice != nullptr) rows[i].voice->setBounds (280, y, 258, 26);
-            rows[i].channel->setBounds (548, y, 80, 26);
+            rows[i].bank->setBounds (120, y, 160, 26);
+            rows[i].dest->setBounds (288, y, 150, 26);
+            if (rows[i].voice != nullptr) rows[i].voice->setBounds (448, y, 258, 26);
+            rows[i].channel->setBounds (716, y, 80, 26);
         }
     }
 private:
-    struct Row { juce::ComboBox* dest = nullptr; juce::ComboBox* voice = nullptr; juce::ComboBox* channel = nullptr; const char* name = ""; };
+    struct Row { juce::ComboBox* bank = nullptr; juce::ComboBox* dest = nullptr; juce::ComboBox* voice = nullptr; juce::ComboBox* channel = nullptr; const char* name = ""; };
     juce::OwnedArray<juce::ComboBox> boxes;
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
     std::vector<Row> rows;
@@ -188,18 +191,46 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     mbstudio::midi::tag (rightBox, "rightvoice");
     mbstudio::midi::tag (lowerBox, "lowervoice");
     addAndMakeVisible (soundFontButton);
-    soundFontButton.setTooltip ("Carica un SoundFont GM/GS/XG (.sf2). Quelli nella cartella Documenti/MBStudio91/BellafrateArranger/Suoni partono da soli");
+    soundFontButton.setTooltip ("Fino a quattro SoundFont (.sf2) caricati insieme. Il primo della cartella Documenti/MBStudio91/BellafrateArranger/Suoni parte da solo nel banco 1. In PARTI scegli il banco di ogni parte");
     soundFontButton.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> ("Carica un SoundFont", userStyleFolder().getParentDirectory().getChildFile ("Suoni"), "*.sf2");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        juce::PopupMenu m;
+        for (int b = 0; b < BellafrateProcessor::numBanks; ++b)
         {
-            const auto f = fc.getResult();
-            if (! f.existsAsFile()) return;
-            const auto err = proc.loadSoundFont (f);
-            message = err.isEmpty() ? juce::String ("SOUNDFONT: ") + ui::upper (f.getFileNameWithoutExtension()) : juce::String ("SOUNDFONT NON CARICATO: ") + ui::upper (err);
-            messageTicks = 150;
-            repaint();
+            const auto name = proc.soundFontName (b);
+            const juce::String label = "BANCO " + juce::String (b + 1) + ": " + (name.isEmpty() ? juce::String ("VUOTO") : ui::upper (name));
+            m.addItem (b + 1, label + (name.isEmpty() ? "  (CARICA)" : "  (CAMBIA)"), b == 0 || proc.soundFontName (0).isNotEmpty());
+            if (b > 0 && name.isNotEmpty()) m.addItem (100 + b, juce::String ("    TOGLI IL BANCO ") + juce::String (b + 1));
+        }
+        m.addSeparator();
+        m.addItem (99, "IN PARTI SCEGLI DA QUALE BANCO SUONA OGNI PARTE", false);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (soundFontButton), [this] (int r)
+        {
+            if (r >= 101 && r < 100 + BellafrateProcessor::numBanks)
+            {
+                const auto err = proc.removeSoundFont (r - 100);
+                message = err.isEmpty() ? juce::String ("BANCO ") + juce::String (r - 99) + " TOLTO" : ui::upper (err);
+                messageTicks = 150;
+                repaint();
+                return;
+            }
+            if (r < 1 || r > BellafrateProcessor::numBanks) return;
+            const int bank = r - 1;
+            chooser = std::make_unique<juce::FileChooser> ("Carica un SoundFont nel banco " + juce::String (bank + 1),
+                                                           userStyleFolder().getParentDirectory().getChildFile ("Suoni"), "*.sf2");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this, bank] (const juce::FileChooser& fc)
+            {
+                const auto f = fc.getResult();
+                if (! f.existsAsFile()) return;
+                message = juce::String ("CARICO ") + ui::upper (f.getFileName()) + "...";
+                messageTicks = 150;
+                repaint();
+                const auto err = proc.loadSoundFont (f, bank);
+                message = err.isEmpty() ? juce::String ("BANCO ") + juce::String (bank + 1) + ": " + ui::upper (f.getFileNameWithoutExtension())
+                                        : juce::String ("SOUNDFONT NON CARICATO: ") + ui::upper (err);
+                messageTicks = 150;
+                repaint();
+            });
         });
     };
 
@@ -255,7 +286,13 @@ void BellafrateEditor::refreshStyles()
 
 void BellafrateEditor::showChannels()
 {
-    auto panel = std::make_unique<PartsPanel> (proc.params);
+    juce::StringArray banks;
+    for (int b = 0; b < BellafrateProcessor::numBanks; ++b)
+    {
+        const auto n = proc.soundFontName (b);
+        banks.add (juce::String (b + 1) + " " + (n.isEmpty() ? juce::String ("(VUOTO)") : ui::upper (n)));
+    }
+    auto panel = std::make_unique<PartsPanel> (proc.params, banks);
     panel->setLookAndFeel (&lnf);
     juce::CallOutBox::launchAsynchronously (std::move (panel), channelsButton.getScreenBounds(), nullptr);
 }
@@ -403,9 +440,12 @@ void BellafrateEditor::paint (juce::Graphics& g)
     ui::paintPrinted (g, lowerBox.getBounds().toFloat().translated (0, -20).withHeight (18), "SUONO SINISTRA", 14.f, juce::Justification::centredLeft, C::printDim);
     {
         const auto sf = proc.soundFontName();
+        juce::String line = "BANCHI:";
+        for (int b = 0; b < BellafrateProcessor::numBanks; ++b)
+            if (proc.soundFontName (b).isNotEmpty()) line << "  " << juce::String (b + 1) << " " << ui::upper (proc.soundFontName (b));
         ui::paintPrinted (g, soundArea.toFloat().withTrimmedTop (122).withHeight (18),
-                          sf.isEmpty() ? juce::String ("NESSUN SOUNDFONT: SUONI DI PROVA. CARICA UN .SF2 CON SOUNDFONT")
-                                       : juce::String ("SOUNDFONT: ") + ui::upper (sf), 14.f, juce::Justification::centredLeft, sf.isEmpty() ? C::ledAmber : C::printDim);
+                          sf.isEmpty() ? juce::String ("NESSUN SOUNDFONT: SUONI DI PROVA. CARICA UN .SF2 CON SOUNDFONT") : line,
+                          14.f, juce::Justification::centredLeft, sf.isEmpty() ? C::ledAmber : C::printDim);
     }
     chip (mixArea, "MIXER");
 
@@ -419,6 +459,8 @@ void BellafrateEditor::paint (juce::Graphics& g)
         const int vc = stripOrder[i] < NumParts ? juce::roundToInt (proc.params.getRawParameterValue (partParam ("voice", stripOrder[i]))->load()) : 0;
         juce::String tag = d == DestMidi ? "MIDI" : d == DestBoth ? "INT + MIDI" : "INT";
         if (vc > 0) tag += " *";
+        const int bk = juce::roundToInt (proc.params.getRawParameterValue (partParam ("bank", stripOrder[i]))->load());
+        if (bk > 0) tag += " B" + juce::String (bk + 1);
         ui::paintPrinted (g, { fb.getX() - 14, fb.getBottom() + 2.f, fb.getWidth() + 28, 16 }, tag, 13.f, juce::Justification::centred,
                           d == DestInternal ? C::printDim : C::ledAmber);
     }

@@ -64,8 +64,10 @@ public:
     void rescanUserFolder();
 
     // SoundFont (thread dei messaggi)
-    juce::String loadSoundFont (const juce::File&);        // vuoto se è andata bene
-    juce::String soundFontName() const;                     // vuoto: suoni di prova
+    static constexpr int numBanks = bfa::GmSynth::maxBanks;
+    juce::String loadSoundFont (const juce::File&, int bank = 0);   // vuoto se è andata bene
+    juce::String removeSoundFont (int bank);                         // banchi 2-4
+    juce::String soundFontName (int bank = 0) const;                 // vuoto: banco libero (banco 1 vuoto = suoni di prova)
     static juce::File bundledSoundFont();
 
     // comandi dal pannello (qualsiasi thread)
@@ -107,7 +109,9 @@ private:
     bfa::TestSounds sounds;
     std::vector<std::unique_ptr<bfa::GmSynth>> gmPool;      // proprietà del thread dei messaggi
     std::atomic<bfa::GmSynth*> gmActive { nullptr }, gmInUse { nullptr };
-    juce::File soundFontFile;
+    std::array<juce::File, bfa::GmSynth::maxBanks> soundFontFiles;
+    juce::String rebuildSynth (std::array<juce::File, bfa::GmSynth::maxBanks> files);
+    std::array<int, bfa::NumOutParts> lastBank {};
     bfa::GmSynth* lastGm = nullptr;
     int lastRightVoice = -1, lastLowerVoice = -1;
     std::array<int, bfa::NumParts> lastVoice {};
@@ -130,7 +134,7 @@ private:
         std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
                           *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr;
-        std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {};
+        std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {}, bank {};
         std::array<std::atomic<float>*, bfa::NumParts> voice {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};
         std::array<std::atomic<float>*, 32> trig {};

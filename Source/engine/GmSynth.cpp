@@ -16,14 +16,10 @@ int GmSynth::channelOf (int part) noexcept
     return part >= 0 && part < NumOutParts ? map[part] : 0;
 }
 
-std::unique_ptr<GmSynth> GmSynth::create (const std::string& path, double sr, std::string& error)
+std::unique_ptr<GmSynth> GmSynth::create (const std::vector<std::string>& banks, double sr, std::string& error)
 {
     std::unique_ptr<GmSynth> g (new GmSynth());
-    fluid_set_log_function (FLUID_PANIC, nullptr, nullptr);
-    fluid_set_log_function (FLUID_ERR, nullptr, nullptr);
-    fluid_set_log_function (FLUID_WARN, nullptr, nullptr);
-    fluid_set_log_function (FLUID_INFO, nullptr, nullptr);
-    fluid_set_log_function (FLUID_DBG, nullptr, nullptr);
+    for (int lvl : { FLUID_PANIC, FLUID_ERR, FLUID_WARN, FLUID_INFO, FLUID_DBG }) fluid_set_log_function (lvl, nullptr, nullptr);
     auto* s = new_fluid_settings();
     if (s == nullptr) { error = "FluidSynth non si avvia"; return nullptr; }
     g->settings = (_fluid_hashtable_t*) s;
@@ -33,25 +29,60 @@ std::unique_ptr<GmSynth> GmSynth::create (const std::string& path, double sr, st
     fluid_settings_setint (s, "synth.threadsafe-api", 0);      // tutto dal thread audio
     fluid_settings_setint (s, "synth.reverb.active", 1);
     fluid_settings_setint (s, "synth.chorus.active", 1);
-    fluid_settings_setstr (s, "synth.midi-bank-select", "xg");  // stili Yamaha: MSB 127 = batteria, LSB = variante
+    fluid_settings_setstr (s, "synth.midi-bank-select", "xg");
     fluid_settings_setnum (s, "synth.gain", 0.5);
     auto* syn = new_fluid_synth (s);
     if (syn == nullptr) { error = "FluidSynth non crea il sintetizzatore"; return nullptr; }
     g->synth = (_fluid_synth_t*) syn;
-    if (fluid_synth_sfload (syn, path.c_str(), 1) == FLUID_FAILED) { error = "SoundFont non valido o non leggibile"; return nullptr; }
-    fluid_synth_set_channel_type (syn, 8, CHANNEL_TYPE_DRUM);
-    fluid_synth_set_channel_type (syn, 9, CHANNEL_TYPE_DRUM);
-    for (int ch = 0; ch < 16; ++ch) fluid_synth_program_reset (syn);
-    // suoni di partenza: pianoforte a destra, archi a sinistra, poi li cambia lo stile
-    fluid_synth_program_change (syn, 0, 0);
-    fluid_synth_program_change (syn, 7, 48);
-    fluid_synth_bank_select (syn, 8, 128); fluid_synth_program_change (syn, 8, 0);
-    fluid_synth_bank_select (syn, 9, 128); fluid_synth_program_change (syn, 9, 0);
+    for (int i = 0; i < maxBanks && i < (int) banks.size(); ++i)
+    {
+        if (banks[(size_t) i].empty()) continue;
+        const int id = fluid_synth_sfload (syn, banks[(size_t) i].c_str(), 0);
+        if (id == FLUID_FAILED) { g->errors[(size_t) i] = "SoundFont non valido o non leggibile"; continue; }
+        g->sfId[i] = id;
+        g->files[(size_t) i] = banks[(size_t) i];
+    }
+    if (g->sfId[0] < 0) { error = g->errors[0].empty() ? std::string ("manca il banco principale") : g->errors[0]; return nullptr; }
     g->rate = sr;
-    g->file = path;
     g->tmpL.assign (blockMax, 0.f);
     g->tmpR.assign (blockMax, 0.f);
+    // suoni di partenza: pianoforte a destra, archi a sinistra, batteria su percussioni e batteria; poi li cambia lo stile
+    for (int ch = 0; ch < 16; ++ch) g->chan[ch] = Chan();
+    g->chan[7].prog = 48;
+    g->chan[8].msb = 127;
+    g->chan[9].msb = 127;
+    for (int ch = 0; ch < 16; ++ch) g->apply (ch);
     return g;
+}
+
+void GmSynth::apply (int ch) noexcept
+{
+    // Il banco lo scegliamo noi, canale per canale: FluidSynth cercherebbe il suono nell'ultimo SoundFont caricato.
+    // Regole XG: MSB 120, 126, 127 = batteria; per i suoni melodici la variante è l'LSB.
+    auto* syn = (fluid_synth_t*) synth;
+    auto& c = chan[ch];
+    const bool drums = c.msb == 120 || c.msb == 126 || c.msb == 127;
+    fluid_synth_set_channel_type (syn, ch, drums ? CHANNEL_TYPE_DRUM : CHANNEL_TYPE_MELODIC);
+    const int bank = drums ? 128 : c.lsb;
+    auto tryBank = [&] (int id)
+    {
+        if (id < 0) return false;
+        if (fluid_synth_program_select (syn, ch, id, bank, c.prog) == FLUID_OK) return true;
+        if (! drums && bank != 0 && fluid_synth_program_select (syn, ch, id, 0, c.prog) == FLUID_OK) return true;   // variante assente: suono base
+        if (drums && fluid_synth_program_select (syn, ch, id, 128, 0) == FLUID_OK) return true;                       // kit assente: standard
+        return false;
+    };
+    const int chosen = c.bank >= 0 && c.bank < maxBanks ? sfId[c.bank] : -1;
+    if (! tryBank (chosen)) tryBank (sfId[0]);
+}
+
+void GmSynth::setBank (int part, int bank) noexcept
+{
+    const int ch = channelOf (part);
+    if (chan[ch].bank == bank) return;
+    chan[ch].bank = bank;
+    fluid_synth_all_notes_off ((fluid_synth_t*) synth, ch);
+    apply (ch);
 }
 
 GmSynth::~GmSynth()
@@ -67,11 +98,11 @@ void GmSynth::setMaster (float gain) noexcept
 
 void GmSynth::program (int part, int msb, int prog) noexcept
 {
-    auto* syn = (fluid_synth_t*) synth;
     const int ch = channelOf (part);
-    fluid_synth_cc (syn, ch, 0, msb);
-    fluid_synth_cc (syn, ch, 32, 0);
-    fluid_synth_program_change (syn, ch, prog);
+    chan[ch].msb = msb;
+    chan[ch].lsb = 0;
+    chan[ch].prog = prog;
+    apply (ch);
 }
 
 void GmSynth::handle (int part, const uint8_t* b, int size) noexcept
@@ -107,9 +138,11 @@ void GmSynth::handle (int part, const uint8_t* b, int size) noexcept
                 break;
             }
             if (d1 == 120 || d1 == 123) { fluid_synth_all_sounds_off (syn, ch); break; }
+            if (d1 == 0) { chan[ch].msb = d2; break; }       // il banco si applica al cambio di programma
+            if (d1 == 32) { chan[ch].lsb = d2; break; }
             fluid_synth_cc (syn, ch, d1, d2);
             break;
-        case 0xc0: fluid_synth_program_change (syn, ch, d1); break;
+        case 0xc0: chan[ch].prog = d1; apply (ch); break;
         case 0xe0: fluid_synth_pitch_bend (syn, ch, d1 | d2 << 7); break;
         case 0xd0: fluid_synth_channel_pressure (syn, ch, d1); break;
         default: break;

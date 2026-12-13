@@ -3,6 +3,7 @@
 // poi nel thread audio si usano solo handle, render e panic (nessuna allocazione).
 #pragma once
 #include "Style.h"
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,11 +16,17 @@ namespace bfa
 class GmSynth
 {
 public:
-    static std::unique_ptr<GmSynth> create (const std::string& soundFontPath, double sampleRate, std::string& error);
+    static constexpr int maxBanks = 4;
+    // banks[0] è il banco principale (obbligatorio); gli altri possono essere vuoti
+    static std::unique_ptr<GmSynth> create (const std::vector<std::string>& banks, double sampleRate, std::string& error);
     ~GmSynth();
 
     double sampleRate() const noexcept { return rate; }
-    const std::string& path() const noexcept { return file; }
+    const std::string& path (int bank = 0) const noexcept { return files[(size_t) bank]; }
+    bool hasBank (int bank) const noexcept { return bank >= 0 && bank < maxBanks && sfId[bank] >= 0; }
+    std::string bankError (int bank) const { return bank >= 0 && bank < maxBanks ? errors[(size_t) bank] : std::string(); }
+
+    void setBank (int part, int bank) noexcept;                       // da quale banco suona la parte
 
     // canale interno di ogni parte: destra 1, basso 2 ... sinistra 8, percussioni 9, batteria 10
     static int channelOf (int part) noexcept;
@@ -37,7 +44,10 @@ private:
     _fluid_hashtable_t* settings = nullptr;
     _fluid_synth_t* synth = nullptr;
     double rate = 44100;
-    std::string file;
+    std::array<std::string, maxBanks> files, errors;
+    int sfId[maxBanks] = { -1, -1, -1, -1 };
+    struct Chan { int msb = 0, lsb = 0, prog = 0, bank = 0; } chan[16];
+    void apply (int ch) noexcept;
     std::vector<float> tmpL, tmpR;
     bool sustain[16] = {};
     bool held[16][128] = {};       // tasti ancora premuti (per il pedale)
