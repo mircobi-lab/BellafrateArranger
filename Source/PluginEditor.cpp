@@ -60,9 +60,12 @@ public:
                                           if (proc.soundFontFile (b) == f) { reportNote = juce::String::fromUTF8 ("SCEGLI UN ALTRO NOME: QUEL FILE È CARICATO IN UN BANCO"); repaint(); return; }
                                       reportNote = "CREO IL SOUNDFONT...";
                                       repaint();
-                                      proc.createSoundFont (f, [safe = juce::Component::SafePointer<PartsPanel> (this)] (juce::String m)
+                                      // MSVC non accetta this dentro due lambda annidate: il puntatore si prende prima
+                                      PartsPanel* self = this;
+                                      juce::Component::SafePointer<PartsPanel> safe (self);
+                                      proc.createSoundFont (f, [safe] (juce::String m)
                                       {
-                                          if (safe != nullptr) { safe->reportNote = ui::upper (m); safe->repaint(); }
+                                          if (auto* p = safe.getComponent()) { p->reportNote = ui::upper (m); p->repaint(); }
                                       });
                                   });
         };
