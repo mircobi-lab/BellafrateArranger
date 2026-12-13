@@ -76,6 +76,7 @@ Campi letti dalla tabella `Ctab` (SFF1, 27 byte):
 |---|---|
 | 0 | canale sorgente |
 | 1-8 | nome |
+| 9 | canale di destinazione: decide la parte (9 percussioni, 10 batteria, 11 basso, 12-13 accordi, 14 pad, 15-16 frasi) |
 | 18-19 | accordo sorgente: fondamentale e tipo |
 | 20 | NTR (Root Trans, Root Fixed, Guitar) |
 | 21 | NTT (Bypass, Melody, Chord, Bass, Melodic Minor, Harmonic Minor) |
@@ -84,6 +85,12 @@ Campi letti dalla tabella `Ctab` (SFF1, 27 byte):
 | 25 | RTR (comportamento al cambio di accordo) |
 
 Per la tabella `Ctb2` (SFF2, 47 byte) si usano la fondamentale e il tipo dell'accordo sorgente e la fascia centrale delle tre (byte 28-33). **Da verificare** con stili veri del Tyros 4-5 e del Genos.
+
+La parte di ogni canale viene dal canale di destinazione, sezione per sezione, non dal canale sorgente.
+Gli stili fatti con One Man Band, per esempio, scrivono il basso sul canale 5 e le chitarre sui canali 3 e 4, e lo dichiarano nella tabella.
+Il canale 9 può essere anche melodico (un "Ensemble" con regola accordo): in quel caso si traspone e suona con un suono normale.
+
+Fill, Break ed Ending finiscono con l'ultima battuta che contiene note: le battute mute in coda vengono tolte.
 
 Nota sui file Yamaha: la lunghezza dichiarata della traccia MIDI a volte supera l'inizio del CASM. Non è un file rovinato: il lettore si ferma al CASM.
 

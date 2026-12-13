@@ -129,20 +129,25 @@ PartRule defaultRule (int part, int sec)
     return r;
 }
 
-// Applica le tabelle canali del CASM alle sezioni elencate nei relativi CSEG
-void readCasm (const uint8_t* d, size_t n, size_t at, Style& st)
+// Tabelle dei canali del CASM: per ogni gruppo di sezioni (CSEG) quale parte suona ogni canale sorgente
+// e con quali regole. La parte viene dal canale di destinazione (byte 9): uno stile può scrivere
+// il basso sul canale 5 e dichiararlo come canale 11, come fa One Man Band.
+struct CasmEntry { int src; int part; PartRule rule; };
+struct CasmSeg { std::vector<int> secs; std::vector<CasmEntry> entries; };
+
+std::vector<CasmSeg> parseCasm (const uint8_t* d, size_t n, size_t at)
 {
+    std::vector<CasmSeg> segs;
     Reader r { d, n, at };
-    if (! r.ok (8)) return;
+    if (! r.ok (8)) return segs;
     r.p += 4;
     const size_t casmEnd = std::min (n, (size_t) r.u32() + r.p);
-    int tables = 0;
     while (r.p + 8 <= casmEnd)
     {
         if (std::memcmp (d + r.p, "CSEG", 4) != 0) { ++r.p; continue; }
         r.p += 4;
         const size_t segEnd = std::min (casmEnd, (size_t) r.u32() + r.p);
-        std::vector<int> secs;
+        CasmSeg seg;
         while (r.p + 8 <= segEnd)
         {
             char tag[5] = { 0 };
@@ -157,14 +162,17 @@ void readCasm (const uint8_t* d, size_t n, size_t at, Style& st)
                 std::string list ((const char*) b, len), item;
                 for (char ch : list + ",")
                 {
-                    if (ch == ',') { const int s = sectionFromMarker (item); if (s != NoSec) secs.push_back (s); item.clear(); }
+                    if (ch == ',') { const int sc = sectionFromMarker (item); if (sc != NoSec) seg.secs.push_back (sc); item.clear(); }
                     else item += ch;
                 }
             }
             else if ((std::strcmp (tag, "Ctab") == 0 && len >= 26) || (std::strcmp (tag, "Ctb2") == 0 && len >= 40))
             {
                 const bool sff2 = tag[2] == 'b';
-                const int part = partFromChannel (b[0] & 15);
+                const int src = b[0] & 15;
+                const int dest = b[9] & 15;
+                int part = dest >= 8 ? partFromChannel (dest) : -1;
+                if (part < 0) part = partFromChannel (src);
                 if (part >= 0)
                 {
                     PartRule rule;
@@ -186,16 +194,17 @@ void readCasm (const uint8_t* d, size_t n, size_t at, Style& st)
                     rule.lo = g[3] & 127;
                     rule.hi = g[4] & 127;
                     rule.rtr = (Rtr) std::min<int> (g[5], 5);
-                    rule.drum = part == Drum || part == Perc || (rule.ntt == Ntt::Bypass && rule.ntr == Ntr::RootFixed);
-                    for (int s : secs) st.secs[(size_t) s].rules[(size_t) part] = rule;
-                    ++tables;
+                    // la batteria principale non si traspone mai; le percussioni solo se la tabella lo chiede
+                    rule.drum = part == Drum || (rule.ntt == Ntt::Bypass && rule.ntr == Ntr::RootFixed);
+                    seg.entries.push_back ({ src, part, rule });
                 }
             }
             r.p = body + len;
         }
         r.p = segEnd;
+        segs.push_back (std::move (seg));
     }
-    if (tables == 0) st.warnings.push_back ("CASM senza tabelle dei canali: uso le regole predefinite");
+    return segs;
 }
 }
 
@@ -324,16 +333,38 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
     }
 
     // note e controlli
-    auto partOf = [&] (const RawEv& e)
-    {
-        auto it = trackNames.find (e.track);
-        if (it != trackNames.end()) { const int p = partFromTrackName (it->second); if (p >= 0) return p; }
-        return partFromChannel (e.status & 15);
-    };
+    // canale -> parte: dal CASM se c'è (sezione per sezione), altrimenti dal nome della traccia o dal canale
+    std::vector<CasmSeg> casmSegs;
+    if (casm != std::string::npos) casmSegs = parseCasm (d, n, casm);
+    int globalMap[16];
+    std::array<std::array<int, 16>, NumSecs> secMap;
+    std::fill (std::begin (globalMap), std::end (globalMap), -1);
+    for (auto& m : secMap) m.fill (-1);
+    bool haveMap = false;
+    for (auto& seg : casmSegs)
+        for (auto& e : seg.entries)
+        {
+            haveMap = true;
+            if (globalMap[e.src] < 0) globalMap[e.src] = e.part;
+            for (int sc : seg.secs) secMap[(size_t) sc][(size_t) e.src] = e.part;
+        }
     auto spanOf = [&] (uint32_t tick) -> const Span*
     {
         for (auto& sp : spans) if (tick >= sp.from && tick < sp.to) return &sp;
         return nullptr;
+    };
+    auto partOf = [&] (const RawEv& e)
+    {
+        const int ch = e.status & 15;
+        if (haveMap)
+        {
+            const Span* sp = spanOf (e.tick);
+            if (sp != nullptr && secMap[(size_t) sp->sec][(size_t) ch] >= 0) return secMap[(size_t) sp->sec][(size_t) ch];
+            return globalMap[ch];
+        }
+        auto it = trackNames.find (e.track);
+        if (it != trackNames.end()) { const int p = partFromTrackName (it->second); if (p >= 0) return p; }
+        return partFromChannel (ch);
     };
 
     std::stable_sort (evs.begin(), evs.end(), [] (const RawEv& a, const RawEv& b) { return a.tick < b.tick; });
@@ -383,7 +414,26 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
         for (auto& tr : sec.parts)
             std::stable_sort (tr.notes.begin(), tr.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
 
-    if (casm != std::string::npos) readCasm (d, n, casm, st);
+    int tables = 0;
+    for (auto& seg : casmSegs)
+        for (auto& e : seg.entries)
+            for (int sc : seg.secs) { st.secs[(size_t) sc].rules[(size_t) e.part] = e.rule; ++tables; }
+    if (casm != std::string::npos && tables == 0) st.warnings.push_back ("CASM senza tabelle dei canali: uso le regole predefinite");
+
+    // fill, break ed ending finiscono con l'ultima battuta che suona: niente battute mute in coda
+    for (int sc = 0; sc < NumSecs; ++sc)
+    {
+        auto& sec = st.secs[(size_t) sc];
+        if (! sec.present || ! (isFill (sc) || sc == Break || isEnding (sc))) continue;
+        double last = 0;
+        for (auto& tr : sec.parts) for (auto& nt : tr.notes) last = std::max (last, nt.beat + (isEnding (sc) ? nt.len : 0.0));
+        const double bars = std::max (1.0, std::ceil (last / bpb - 1e-6));
+        if (bars * bpb < sec.length - 1e-6)
+        {
+            st.warnings.push_back (std::string (secName (sc)) + ": tolte le battute mute in coda");
+            sec.length = bars * bpb;
+        }
+    }
 
     if (st.firstMain() == NoSec) { error = "lo stile non ha nessuna sezione ARRANGER (Main A-D)"; return false; }
     return true;
