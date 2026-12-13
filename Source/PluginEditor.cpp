@@ -10,41 +10,67 @@ namespace
 constexpr int W = 1280, H = 870;
 const char* ledGreen = "ff3ee05c";
 const char* ledAmber = "ffffb020";
-const char* stripNames[NumOutParts] = { "PERC", "BATTERIA", "BASSO", "ACC 1", "ACC 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
+const char* stripNames[NumOutParts] = { "BATTERIA", "PERC", "BASSO", "ACC 1", "ACC 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
 // ordine nel mixer: batteria prima delle percussioni, come sugli arranger
 const int stripOrder[NumOutParts] = { Drum, Perc, Bass, Acc1, Acc2, Pad, Phr1, Phr2, Right, Lower };
 
-class ChannelPanel : public juce::Component
+class PartsPanel : public juce::Component
 {
 public:
-    explicit ChannelPanel (juce::AudioProcessorValueTreeState& s)
+    explicit PartsPanel (juce::AudioProcessorValueTreeState& s)
     {
         for (int i = 0; i < NumOutParts; ++i)
         {
             const int p = stripOrder[i];
-            auto* c = boxes.add (new juce::ComboBox());
-            for (int ch = 1; ch <= 16; ++ch) c->addItem (juce::String (ch), ch);
-            addAndMakeVisible (c);
-            att.add (new juce::AudioProcessorValueTreeState::ComboBoxAttachment (s, partParam ("ch", p), *c));
-            names.add (stripNames[i]);
+            auto add = [&] (const juce::StringArray& items, const juce::String& id, int firstId)
+            {
+                auto* c = boxes.add (new juce::ComboBox());
+                for (int k = 0; k < items.size(); ++k) c->addItem (items[k], k + firstId);
+                addAndMakeVisible (c);
+                att.add (new juce::AudioProcessorValueTreeState::ComboBoxAttachment (s, id, *c));
+                mbstudio::midi::tag (*c, id);
+                return c;
+            };
+            Row r;
+            r.dest = add ({ "INTERNO", "MIDI", "INTERNO + MIDI" }, partParam ("dest", p), 1);
+            if (p < NumParts) r.voice = add (voiceChoices (p), partParam ("voice", p), 1);
+            juce::StringArray chans;
+            for (int c = 1; c <= 16; ++c) chans.add (juce::String (c));
+            r.channel = add (chans, partParam ("ch", p), 1);
+            r.name = stripNames[i];
+            rows.push_back (r);
         }
-        setSize (300, 34 + NumOutParts * 30);
+        setSize (640, 58 + NumOutParts * 32);
     }
     void paint (juce::Graphics& g) override
     {
         ui::paintChassis (g, getLocalBounds());
-        ui::paintChip (g, { 10.f, 8.f, 150.f, 18.f }, "CANALI DI USCITA");
-        for (int i = 0; i < names.size(); ++i)
-            ui::paintPrinted (g, { 12.f, 34.f + i * 30.f, 150.f, 26.f }, names[i], 15.f);
+        ui::paintChip (g, { 12.f, 8.f, 120.f, 18.f }, "PARTI");
+        ui::paintPrinted (g, { 120.f, 32.f, 150.f, 18.f }, "USCITA", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 280.f, 32.f, 260.f, 18.f }, "SUONO", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 548.f, 32.f, 90.f, 18.f }, "CANALE MIDI", 14.f, juce::Justification::centredLeft, C::printDim);
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            ui::paintPrinted (g, { 12.f, 54.f + (float) i * 32.f, 104.f, 26.f }, rows[i].name, 15.f);
+            if (rows[i].voice == nullptr)
+                ui::paintPrinted (g, { 280.f, 54.f + (float) i * 32.f, 260.f, 26.f }, "SCELTO IN SUONO DESTRA / SINISTRA", 13.f, juce::Justification::centredLeft, C::printDim);
+        }
     }
     void resized() override
     {
-        for (int i = 0; i < boxes.size(); ++i) boxes[i]->setBounds (170, 34 + i * 30, 110, 26);
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            const int y = 54 + (int) i * 32;
+            rows[i].dest->setBounds (120, y, 150, 26);
+            if (rows[i].voice != nullptr) rows[i].voice->setBounds (280, y, 258, 26);
+            rows[i].channel->setBounds (548, y, 80, 26);
+        }
     }
 private:
+    struct Row { juce::ComboBox* dest = nullptr; juce::ComboBox* voice = nullptr; juce::ComboBox* channel = nullptr; const char* name = ""; };
     juce::OwnedArray<juce::ComboBox> boxes;
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
-    juce::StringArray names;
+    std::vector<Row> rows;
 };
 }
 
@@ -114,6 +140,7 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     };
     folderButton.onClick = [this] { proc.rescanUserFolder(); refreshStyles(); userStyleFolder().revealToUser(); };
     channelsButton.onClick = [this] { showChannels(); };
+    channelsButton.setTooltip ("Per ogni parte: suono interno, uscita MIDI o tutte e due, il suono (dallo stile o scelto) e il canale MIDI");
     panicButton.getProperties().set ("led", true);
     panicButton.getProperties().set ("ledColour", "ffff3b30");
     panicButton.onClick = [this] { proc.requestPanic(); proc.keyboardState.allNotesOff (0); panicFlash = 15; };
@@ -228,7 +255,7 @@ void BellafrateEditor::refreshStyles()
 
 void BellafrateEditor::showChannels()
 {
-    auto panel = std::make_unique<ChannelPanel> (proc.params);
+    auto panel = std::make_unique<PartsPanel> (proc.params);
     panel->setLookAndFeel (&lnf);
     juce::CallOutBox::launchAsynchronously (std::move (panel), channelsButton.getScreenBounds(), nullptr);
 }
@@ -388,6 +415,12 @@ void BellafrateEditor::paint (juce::Graphics& g)
         const auto fb = s->fader.getBounds().toFloat();
         ui::paintPrinted (g, { fb.getX() - 10, (float) mixArea.getY() + 26, fb.getWidth() + 20, 18 }, stripNames[i], 15.f, juce::Justification::centred);
         ui::paintLed (g, { fb.getCentreX(), (float) mixArea.getY() + 52 }, 4.f, stripOrder[i] >= NumParts ? C::ledBlue : C::ledGreen, s->level);
+        const int d = juce::roundToInt (proc.params.getRawParameterValue (partParam ("dest", stripOrder[i]))->load());
+        const int vc = stripOrder[i] < NumParts ? juce::roundToInt (proc.params.getRawParameterValue (partParam ("voice", stripOrder[i]))->load()) : 0;
+        juce::String tag = d == DestMidi ? "MIDI" : d == DestBoth ? "INT + MIDI" : "INT";
+        if (vc > 0) tag += " *";
+        ui::paintPrinted (g, { fb.getX() - 14, fb.getBottom() + 2.f, fb.getWidth() + 28, 16 }, tag, 13.f, juce::Justification::centred,
+                          d == DestInternal ? C::printDim : C::ledAmber);
     }
     if (strips.size() > 8)
     {
@@ -499,7 +532,7 @@ void BellafrateEditor::resized()
             auto* s = strips[i];
             if (stripOrder[i] < NumParts) s->mute.setBounds (col.removeFromBottom (28).reduced (2, 0));
             else col.removeFromBottom (28);
-            col.removeFromBottom (6);
+            col.removeFromBottom (22);
             s->fader.setBounds (col.withSizeKeepingCentre (40, col.getHeight()));
         }
     }

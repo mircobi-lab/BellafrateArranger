@@ -19,6 +19,12 @@ int main (int argc, char** argv)
     for (int n : { 45, 48, 52, 55 }) midi.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0);
     midi.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100), 0);
     if (std::getenv ("BFA_MASTER")) if (auto* m = proc.params.getParameter ("master")) m->setValueNotifyingHost ((float) std::atof (std::getenv ("BFA_MASTER")));
+    if (std::getenv ("BFA_PARTS"))
+    {
+        proc.params.getParameter ("dest_2")->setValueNotifyingHost (proc.params.getParameter ("dest_2")->convertTo0to1 (1));
+        proc.params.getParameter ("voice_2")->setValueNotifyingHost (proc.params.getParameter ("voice_2")->convertTo0to1 (37));
+        proc.params.getParameter ("voice_1")->setValueNotifyingHost (proc.params.getParameter ("voice_1")->convertTo0to1 (10));
+    }
     float pk = 0;
     int outEvents = 0;
     for (int i = 0; i < 300; ++i)

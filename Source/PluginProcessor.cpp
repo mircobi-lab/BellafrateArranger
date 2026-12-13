@@ -25,6 +25,31 @@ juce::String noteWithOctave (int n)
 
 juce::String partParam (const char* prefix, int part) { return juce::String (prefix) + "_" + juce::String (part); }
 
+namespace
+{
+// kit di batteria presenti in GeneralUser GS (banco 128, numeri di programma GS)
+const int kitProgram[] = { 0, 1, 2, 8, 16, 24, 25, 26, 32, 40, 48, 56, 127 };
+const char* kitName[] = { "STANDARD 1", "STANDARD 2", "STANDARD 3", "ROOM", "POWER", "ELECTRONIC", "808/909", "DANCE", "JAZZ", "BRUSH", "ORCHESTRAL", "SFX", "CM-64/32L" };
+constexpr int numKits = 13;
+}
+
+juce::StringArray voiceChoices (int part)
+{
+    juce::StringArray c { "DALLO STILE" };
+    if (part == Drum || part == Perc)
+        for (int k = 0; k < numKits; ++k) c.add (juce::String ("KIT ") + kitName[k]);
+    else
+        for (int i = 0; i < 128; ++i) c.add (juce::String (i + 1).paddedLeft ('0', 3) + " " + juce::String::fromUTF8 (GmSynth::gmName (i)).toUpperCase());
+    return c;
+}
+
+int voiceProgram (int part, int choice)
+{
+    if (choice <= 0) return -1;
+    if (part == Drum || part == Perc) return kitProgram[juce::jlimit (0, numKits - 1, choice - 1)];
+    return juce::jlimit (0, 127, choice - 1);
+}
+
 juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 {
     using namespace juce;
@@ -55,6 +80,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { partParam ("vol", p), 1 }, String ("Volume ") + partName (p), NormalisableRange<float> (0.f, 1.f), 0.8f, percent));
         l.add (std::make_unique<AudioParameterInt> (ParameterID { partParam ("ch", p), 1 }, String ("Canale MIDI ") + partName (p), 1, 16, defaultChannel[p]));
         if (p < NumParts) B (partParam ("mute", p), String ("Mute ") + partName (p), false);
+        l.add (std::make_unique<AudioParameterChoice> (ParameterID { partParam ("dest", p), 1 }, String ("Uscita ") + partName (p),
+                                                       StringArray { "INTERNO", "MIDI", "INTERNO + MIDI" }, 0));
+        if (p < NumParts)
+            l.add (std::make_unique<AudioParameterChoice> (ParameterID { partParam ("voice", p), 1 }, String ("Suono ") + partName (p), voiceChoices (p), 0));
     }
     for (int t = 0; t < numTriggers; ++t) B (triggerIds[t], triggerNames[t], false);
     StringArray gm;
@@ -87,8 +116,11 @@ BellafrateProcessor::BellafrateProcessor()
     {
         raw.vol[(size_t) p] = g (partParam ("vol", p));
         raw.ch[(size_t) p] = g (partParam ("ch", p));
-        if (p < NumParts) raw.mute[(size_t) p] = g (partParam ("mute", p));
+        raw.dest[(size_t) p] = g (partParam ("dest", p));
+        if (p < NumParts) { raw.mute[(size_t) p] = g (partParam ("mute", p)); raw.voice[(size_t) p] = g (partParam ("voice", p)); }
     }
+    lastVoice.fill (-1);
+    lastDest.fill (-1);
     for (int t = 0; t < numTriggers; ++t) raw.trig[(size_t) t] = g (triggerIds[t]);
 
     // MIDI Learn: banco A i comandi principali, B le variazioni, C i volumi, D le impostazioni
@@ -280,7 +312,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     out.clear();
     GmSynth* gm = gmActive.load();
     gmInUse.store (gm);
-    if (gm != lastGm) { lastGm = gm; lastRightVoice = lastLowerVoice = -1; sentVol.fill (-1); }
+    if (gm != lastGm) { lastGm = gm; lastRightVoice = lastLowerVoice = -1; lastVoice.fill (-1); sentVol.fill (-1); }
     if (! internalOn && lastInternal) { sounds.panic(); if (gm != nullptr) gm->panic(); }
     if (! midiOn && lastMidiOn)
         for (int c = 1; c <= 16; ++c) out.addEvent (juce::MidiMessage::allNotesOff (c), 0);
@@ -301,7 +333,11 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    if (const Style* w = wanted.load(); w != engine.style()) engine.setStyle (w);
+    if (const Style* w = wanted.load(); w != engine.style())
+    {
+        engine.setStyle (w);
+        if (engine.status().playing) engine.sendSetup (0, sink);   // cambio di stile al volo: arrivano subito i suoi suoni
+    }
     engine.setSettings (readSettings());
 
     double bpm = raw.tempo->load();
@@ -340,7 +376,25 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         sink.ev[(size_t) (k + 1)] = e;
     }
 
-    // volumi: guadagno per i suoni interni, CC 7 scalato per l'uscita MIDI
+    // uscita di ogni parte: interno, MIDI o tutte e due (sotto i due interruttori generali)
+    bool toInt[NumOutParts], toMidi[NumOutParts];
+    for (int part = 0; part < NumOutParts; ++part)
+    {
+        const int d = iv (raw.dest[(size_t) part]);
+        toInt[part] = internalOn && d != DestMidi;
+        toMidi[part] = midiOn && d != DestInternal;
+        const int prev = lastDest[(size_t) part];
+        if (prev >= 0 && prev != d)
+        {
+            // la parte smette di andare da una parte: spegne le sue note lì
+            if (d == DestMidi) { const uint8_t off[3] = { 0xb0, 123, 0 }; if (gm != nullptr) gm->handle (part, off, 3); else sounds.handle (part, off, 3); }
+            if (d == DestInternal && midiOn) out.addEvent (juce::MidiMessage::allNotesOff (juce::jlimit (1, 16, iv (raw.ch[(size_t) part]))), 0);
+            sentVol[(size_t) part] = -1;
+        }
+        lastDest[(size_t) part] = d;
+    }
+
+    // volumi: guadagno per i suoni di prova, CC 7 scalato per FluidSynth e per l'uscita MIDI
     for (int part = 0; part < NumOutParts; ++part)
     {
         const float v = raw.vol[(size_t) part]->load();
@@ -352,7 +406,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         const int cc = juce::jlimit (0, 127, juce::roundToInt (styleVol[(size_t) part] * v / 0.8f));
         if (cc != sentVol[(size_t) part])
         {
-            if (midiOn) out.addEvent (juce::MidiMessage::controllerEvent (ch, 7, cc), 0);
+            if (toMidi[part]) out.addEvent (juce::MidiMessage::controllerEvent (ch, 7, cc), 0);
             if (gm != nullptr) { const uint8_t b[3] = { 0xb0, 7, (uint8_t) cc }; gm->handle (part, b, 3); }
         }
         sentVol[(size_t) part] = cc;
@@ -360,7 +414,20 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     sounds.setMaster (raw.master->load() * 0.7f);
     if (gm != nullptr) gm->setMaster (raw.master->load() * 1.1f);
 
-    // suoni della mano destra e della sinistra
+    // suoni scelti nel pannello: destra, sinistra e parti dello stile con il suono cambiato
+    const Style* curStyle = engine.style();
+    if (curStyle != lastStyle) { lastStyle = curStyle; lastVoice.fill (-1); }
+    auto sendProgram = [&] (int part, int msb, int prog)
+    {
+        if (gm != nullptr) gm->program (part, msb, prog);
+        if (toMidi[part])
+        {
+            const int ch = lastChannel[(size_t) part];
+            out.addEvent (juce::MidiMessage::controllerEvent (ch, 0, msb), 0);
+            out.addEvent (juce::MidiMessage::controllerEvent (ch, 32, 0), 0);
+            out.addEvent (juce::MidiMessage::programChange (ch, prog), 0);
+        }
+    };
     for (int which = 0; which < 2; ++which)
     {
         const int part = which == 0 ? Right : Lower;
@@ -368,8 +435,29 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         int& last = which == 0 ? lastRightVoice : lastLowerVoice;
         if (v == last) continue;
         last = v;
-        if (gm != nullptr) gm->program (part, 0, v);
-        if (midiOn) out.addEvent (juce::MidiMessage::programChange (juce::jlimit (1, 16, iv (raw.ch[(size_t) part])), v), 0);
+        sendProgram (part, 0, v);
+    }
+    for (int part = 0; part < NumParts; ++part)
+    {
+        const int v = iv (raw.voice[(size_t) part]);
+        if (v == lastVoice[(size_t) part]) continue;
+        const bool wasOverride = lastVoice[(size_t) part] > 0;
+        lastVoice[(size_t) part] = v;
+        const int prog = voiceProgram (part, v);
+        const bool drums = part == Drum || part == Perc;
+        if (prog >= 0) sendProgram (part, drums ? 127 : 0, prog);
+        else if (wasOverride && curStyle != nullptr)
+            for (auto& c : curStyle->setup[(size_t) part])      // torna ai suoni dello stile
+            {
+                const uint8_t b[3] = { c.status, c.d1, c.d2 };
+                if (gm != nullptr) gm->handle (part, b, c.status == 0xc0 ? 2 : 3);
+                if (toMidi[part])
+                {
+                    const uint8_t b0 = (uint8_t) (c.status | (lastChannel[(size_t) part] - 1));
+                    if (c.status == 0xc0) out.addEvent (juce::MidiMessage (b0, c.d1), 0);
+                    else out.addEvent (juce::MidiMessage (b0, c.d1, c.d2), 0);
+                }
+            }
     }
 
     auto* L = buffer.getWritePointer (0);
@@ -388,26 +476,29 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
         if (e.part < 0 || e.part >= NumOutParts) continue;
         const int hi = e.bytes[0] & 0xf0;
         if (hi == 0x90) activity |= 1 << e.part;
+        // il suono lo decide il pannello quando è cambiato (destra, sinistra, parti con un suono scelto)
+        const bool panelVoice = e.part >= NumParts || lastVoice[(size_t) e.part] > 0;
+        if (panelVoice && (hi == 0xc0 || (hi == 0xb0 && (e.bytes[1] == 0 || e.bytes[1] == 32)))) continue;
         if (hi == 0xb0 && e.bytes[1] == 7)
         {
             styleVol[(size_t) e.part] = e.bytes[2];
             const int cc = juce::jlimit (0, 127, juce::roundToInt (e.bytes[2] * raw.vol[(size_t) e.part]->load() / 0.8f));
             sentVol[(size_t) e.part] = cc;
             e.bytes[2] = (uint8_t) cc;
-            if (internalOn)
+            if (toInt[e.part])
             {
                 if (gm != nullptr) gm->handle (e.part, e.bytes, 3);
-                else { const uint8_t full[3] = { 0xb0, 7, 100 }; sounds.handle (e.part, full, 3); }   // il volume interno lo dà il mixer
+                else { const uint8_t full[3] = { 0xb0, 7, 100 }; sounds.handle (e.part, full, 3); }   // il volume dei suoni di prova lo dà il mixer
             }
         }
-        else if (internalOn)
+        else if (toInt[e.part])
         {
-            // il cambio di suono della destra e della sinistra lo decide il pannello, non lo stile
-            const bool handPc = hi == 0xc0 && (e.part == Right || e.part == Lower);
-            if (gm != nullptr) { if (! handPc) gm->handle (e.part, e.bytes, e.size); }
+            if (gm != nullptr) gm->handle (e.part, e.bytes, e.size);
             else sounds.handle (e.part, e.bytes, e.size);
         }
-        if (midiOn)
+        else if (gm != nullptr && (hi == 0xc0 || hi == 0xb0))
+            gm->handle (e.part, e.bytes, e.size);        // suoni e controlli restano aggiornati anche se la parte esce solo in MIDI
+        if (toMidi[e.part])
         {
             const int ch = lastChannel[(size_t) e.part] - 1;
             const uint8_t b0 = (uint8_t) (hi | ch);

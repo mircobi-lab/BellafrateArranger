@@ -18,7 +18,7 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Legge gli stili Yamaha .sty (SFF1 e SFF2) con le loro regole di trasposizione.
 - Suoni GM/GS/XG con FluidSynth: dentro il pacchetto c'è il SoundFont GeneralUser GS (261 strumenti, 13 kit di batteria), con riverbero e chorus comandati dallo stile. Con SOUNDFONT si carica qualsiasi altro .sf2.
 - Suono della mano destra e della sinistra scelto tra i 128 General MIDI.
-- Uscita MIDI di ogni parte sul suo canale (si cambiano con CANALI MIDI).
+- Tasto PARTI: per ogni parte suono interno, uscita MIDI o tutte e due, il canale MIDI, e il suono (quello dello stile oppure uno dei 128 GM, per batteria e percussioni uno dei 13 kit). Nel mixer, sotto ogni fader, si legge INT, MIDI o INT + MIDI; l'asterisco indica un suono cambiato.
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
 
 ## Usarlo
@@ -34,13 +34,14 @@ Per i pulsanti conviene il modo "momentaneo".
 
 **Ableton Live.** Il plugin suona con i suoni interni sulla sua traccia. Ableton però unisce sul canale 1 tutto il MIDI che esce da un plugin, quindi non si possono mandare le otto parti a otto tracce attraverso il plugin.
 Per suonare le parti con altri strumenti usa l'app autonoma: nelle impostazioni audio scegli come uscita MIDI una porta IAC del Mac, poi in Ableton crea una traccia per ogni parte, con ingresso dalla porta IAC sul canale di quella parte.
+In PARTI metti su MIDI solo le parti che vuoi suonare con i tuoi strumenti: le altre restano sui suoni interni.
 
 **Yamaha CK61/CK88.** La CK non carica stili, ma va bene come tastiera di comando. Imposta sulla CK due zone su canali diversi, la sinistra sul canale degli accordi, e in ACCORDI DA scegli quel canale.
 
 ## Fasi
 
 1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
-2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra. **Fatta.** Da fare: scelta interno o MIDI fuori parte per parte.
+2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra, uscita e suono parte per parte. **Fatta.**
 3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
 4. Player di basi: MIDI e karaoke (.kar), MP3/WAV con tempo e tonalità, playlist, testi.
 5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.

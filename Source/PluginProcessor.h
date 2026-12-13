@@ -15,6 +15,9 @@ extern const char* const triggerIds[];      // parametri dei comandi (per MIDI L
 extern const Cmd triggerCmds[];
 extern const int numTriggers;
 juce::String partParam (const char* prefix, int part);   // "vol_2", "mute_5", "ch_8"
+juce::StringArray voiceChoices (int part);               // "DALLO STILE" + suoni GM (o kit di batteria)
+int voiceProgram (int part, int choice);                 // scelta -> numero di programma (-1 = dallo stile)
+enum Dest { DestInternal = 0, DestMidi = 1, DestBoth = 2 };
 
 struct StyleEntry
 {
@@ -107,6 +110,9 @@ private:
     juce::File soundFontFile;
     bfa::GmSynth* lastGm = nullptr;
     int lastRightVoice = -1, lastLowerVoice = -1;
+    std::array<int, bfa::NumParts> lastVoice {};
+    std::array<int, bfa::NumOutParts> lastDest {};
+    const bfa::Style* lastStyle = nullptr;
     double sr = 44100;
 
     juce::AbstractFifo cmdFifo { 64 };
@@ -124,7 +130,8 @@ private:
         std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
                           *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr;
-        std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {};
+        std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {};
+        std::array<std::atomic<float>*, bfa::NumParts> voice {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};
         std::array<std::atomic<float>*, 32> trig {};
     } raw;
