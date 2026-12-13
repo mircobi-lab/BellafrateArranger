@@ -21,6 +21,8 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Fino a quattro SoundFont caricati insieme (tasto SOUNDFONT, BANCO 1-4). In PARTI ogni parte sceglie il suo banco: per esempio chitarre da un banco, batteria e archi da un altro. I SoundFont restano sul tuo computer, nei pacchetti c'è solo GeneralUser GS.
 - Tasto PARTI: per ogni parte suono interno, uscita MIDI o tutte e due, il canale MIDI, e il suono (quello dello stile oppure uno dei 128 GM, per batteria e percussioni uno dei 13 kit). Nel mixer, sotto ogni fader, si legge INT, MIDI o INT + MIDI; l'asterisco indica un suono cambiato.
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
+- Voci dello stile cercate nel SoundFont in tutti i modi in cui i banchi vengono numerati: LSB (XG), MSB (GS), MSB*128+LSB (banchi a 14 bit, tipici delle conversioni Tyros), 128 per le batterie. In PARTI ogni parte mostra la voce chiesta (MSB/LSB/PC), il preset che suona e un LED: verde ESATTO, ambra PROBABILE, rosso SOSTITUITO. REPORT SUONI scrive tutto, con l'elenco dei preset di ogni banco, in `Documenti/MBStudio91/BellafrateArranger/Report-suoni.txt`.
+- Playlist: PREC, SUCC, PLAYLIST (aggiungi, togli, sposta, apri e salva in .m3u). Con AUTO alla fine di una base parte la successiva, senza AUTO resta pronta. Play/stop, successiva e precedente si assegnano a pulsanti o pedali con il MIDI Learn.
 - Basi MIDI (.mid) e karaoke (.kar): PLAY / STOP, PAUSA, VELOCITÀ dal 50 al 150%, VOLUME BASE, TRANSPOSE comune con l'arranger, banco SoundFont e uscita (interno, MIDI o tutte e due) scelti a parte. Durante la base il display mostra titolo, battuta, tempo e testo: la parte già cantata si accende in ambra, sotto c'è la riga che segue.
 
 ## Usarlo
@@ -50,7 +52,7 @@ In PARTI metti su MIDI solo le parti che vuoi suonare con i tuoi strumenti: le a
 1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
 2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra, uscita e suono parte per parte. **Fatta.**
 3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
-4. Player di basi: MIDI e karaoke (.kar) con testi **fatto**; restano MP3/WAV con tempo e tonalità e la playlist.
+4. Player di basi: MIDI e karaoke (.kar) con testi e playlist **fatto**; restano MP3/WAV con tempo e tonalità.
 5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.
 6. Integrazione con MBStudio91 Stage.
 

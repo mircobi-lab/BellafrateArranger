@@ -44,8 +44,10 @@ public:
     double position() const noexcept { return beat; }
     int syllable() const noexcept { return syl; }              // ultima sillaba cantata, -1 prima della prima
     double bpm() const noexcept { return sg != nullptr ? sg->tempoAt (beat) : 0; }
+    int endings() const noexcept { return ends; }              // quante volte una base è arrivata in fondo da sola
 
 private:
+    int ends = 0;
     const Song* sg = nullptr;
     bool isPlaying = false, isPaused = false;
     double beat = 0;

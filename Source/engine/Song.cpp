@@ -272,6 +272,7 @@ void SongPlayer::run (int from, int to, double sr, double speed, int transpose, 
             allOff (smp, sink);
             isPlaying = false;
             reset();
+            ++ends;
             return;
         }
     }

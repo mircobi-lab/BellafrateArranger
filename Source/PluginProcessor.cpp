@@ -94,6 +94,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "songspeed", 1 }, "Velocita base", NormalisableRange<float> (0.5f, 1.5f, 0.01f), 1.f,
                                                   AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.f)) + "%"; })
                                                                                  .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue() / 100.f; })));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "autonext", 1 }, "Playlist: brano dopo da solo", true));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "songplay", 1 }, "Base play/stop", false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "songnext", 1 }, "Base successiva", false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "songprev", 1 }, "Base precedente", false));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "songbank", 1 }, "Banco base", StringArray { "BANCO 1", "BANCO 2", "BANCO 3", "BANCO 4" }, 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "songdest", 1 }, "Uscita base", StringArray { "INTERNO", "MIDI", "INTERNO + MIDI" }, 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "songvol", 1 }, "Volume base", NormalisableRange<float> (0.f, 1.f), 0.8f,
@@ -129,6 +133,8 @@ BellafrateProcessor::BellafrateProcessor()
     raw.chordCh = g ("chordch"); raw.chordMode = g ("chordmode"); raw.memory = g ("memory"); raw.bassInv = g ("bassinv");
     raw.lower = g ("lower"); raw.autoFill = g ("autofill"); raw.internal = g ("internal"); raw.midiOut = g ("midiout"); raw.master = g ("master");
     raw.rightVoice = g ("rightvoice"); raw.lowerVoice = g ("lowervoice");
+    raw.autoNext = g ("autonext");
+    raw.songTrig[0] = g ("songplay"); raw.songTrig[1] = g ("songnext"); raw.songTrig[2] = g ("songprev");
     raw.songSpeed = g ("songspeed"); raw.songBank = g ("songbank"); raw.songDest = g ("songdest"); raw.songLevel = g ("songvol");
     songVol.fill (100);
     songSent.fill (-1);
@@ -159,6 +165,7 @@ BellafrateProcessor::BellafrateProcessor()
     rescanUserFolder();
     selectStyle (0);
     rescanSongs();
+    startTimerHz (20);
 
     // SoundFont: il primo nella cartella Suoni, altrimenti GeneralUser GS dentro il pacchetto
     auto soundDir = userStyleFolder().getParentDirectory().getChildFile ("Suoni");
@@ -327,6 +334,160 @@ void BellafrateProcessor::selectSong (int index)
     wantedSong.store (e.song.get());
 }
 
+BellafrateProcessor::VoiceInfo BellafrateProcessor::voiceInfo (int part) const
+{
+    VoiceInfo v;
+    const auto* gm = gmActive.load();
+    if (gm == nullptr || part < 0 || part >= NumOutParts) return v;
+    const bool drums = part == Drum || part == Perc;
+    int msb = drums ? 127 : 0, lsb = 0, prog = -1;
+    const int choice = part < NumParts ? juce::roundToInt (params.getRawParameterValue (partParam ("voice", part))->load()) : 0;
+    if (part == Right || part == Lower)
+        prog = voiceProgram (Bass, juce::roundToInt (params.getRawParameterValue (part == Right ? "rightvoice" : "lowervoice")->load()) + 1);
+    else if (choice > 0)
+        prog = voiceProgram (part, choice);
+    else if (current >= 0 && current < (int) library.size() && library[(size_t) current].style != nullptr)
+    {
+        v.fromStyle = true;
+        msb = drums ? 127 : 0;
+        for (auto& c : library[(size_t) current].style->setup[(size_t) part])
+        {
+            if (c.status == 0xb0 && c.d1 == 0) msb = c.d2;
+            if (c.status == 0xb0 && c.d1 == 32) lsb = c.d2;
+            if (c.status == 0xc0) prog = c.d1;
+        }
+    }
+    if (prog < 0) return v;
+    const bool drumBank = drums || GmSynth::isDrumBank (msb);
+    const int slot = juce::roundToInt (params.getRawParameterValue (partParam ("bank", part))->load());
+    const auto m = gm->match (gm->hasBank (slot) ? slot : 0, drumBank && ! GmSynth::isDrumBank (msb) ? 127 : msb, lsb, prog, drumBank);
+    v.msb = msb; v.lsb = lsb; v.prog = prog;
+    v.quality = (int) m.quality;
+    v.preset = juce::String::fromUTF8 (m.name);
+    v.rule = m.rule;
+    v.slot = m.slot; v.sfBank = m.bank; v.sfProg = m.prog;
+    return v;
+}
+
+juce::File BellafrateProcessor::writeSoundReport() const
+{
+    const char* q[] = { "SOSTITUITO", "PROBABILE", "ESATTO" };
+    juce::String t;
+    t << "Bellafrate Arranger - corrispondenza delle voci\n";
+    if (current >= 0 && current < (int) library.size()) t << "Stile: " << library[(size_t) current].name << "\n";
+    t << "\nParte        chiesta (MSB/LSB/PC)   suona\n";
+    const char* names[NumOutParts] = { "PERCUSSIONI", "BATTERIA", "BASSO", "ACCORDI 1", "ACCORDI 2", "PAD", "FRASE 1", "FRASE 2", "DESTRA", "SINISTRA" };
+    for (int p = 0; p < NumOutParts; ++p)
+    {
+        const auto v = voiceInfo (p);
+        t << juce::String (names[p]).paddedRight (' ', 13);
+        if (v.prog < 0) { t << "-\n"; continue; }
+        t << (juce::String (v.msb) + "/" + juce::String (v.lsb) + "/" + juce::String (v.prog)).paddedRight (' ', 23)
+          << v.preset << "  [banco " << (v.slot + 1) << ", bank " << v.sfBank << ", prog " << v.sfProg << "]  "
+          << (v.quality >= 0 ? q[v.quality] : "NESSUNO") << " (" << v.rule << ")" << (v.fromStyle ? "" : "  scelto nel pannello") << "\n";
+    }
+    if (const auto* gm = gmActive.load())
+        for (int b = 0; b < GmSynth::maxBanks; ++b)
+        {
+            if (! gm->hasBank (b)) continue;
+            t << "\nBanco " << (b + 1) << ": " << soundFontFiles[(size_t) b].getFileName() << " - " << (int) gm->presets (b).size() << " preset, numerazione "
+              << (gm->wideBanks (b) ? "a 14 bit (MSB*128+LSB)" : "banchi 0-128 (XG/GS)") << "\nbank\tprog\tnome\n";
+            for (auto& pr : gm->presets (b)) t << pr.bank << "\t" << pr.prog << "\t" << juce::String::fromUTF8 (pr.name.c_str()) << "\n";
+        }
+    auto f = userStyleFolder().getParentDirectory().getChildFile ("Report-suoni.txt");
+    f.replaceWithText (t);
+    return f;
+}
+
+void BellafrateProcessor::timerCallback()
+{
+    // fine di una base: si prepara la successiva della playlist e, con AUTO, parte
+    if (const int e = shown.songEnds.load(); e != seenEnds)
+    {
+        seenEnds = e;
+        if (playPos >= 0 && playPos + 1 < playlistPaths.size())
+            playlistSelect (playPos + 1, raw.autoNext->load() > 0.5f);
+    }
+    if (const int d = stepRequest.exchange (0); d != 0) playlistStep (d);
+}
+
+void BellafrateProcessor::playlistAdd (const juce::File& f)
+{
+    if (! f.existsAsFile()) return;
+    playlistPaths.add (f.getFullPathName());
+    playlistChanged();
+}
+
+void BellafrateProcessor::playlistRemove (int i)
+{
+    if (i < 0 || i >= playlistPaths.size()) return;
+    playlistPaths.remove (i);
+    if (playPos == i) playPos = -1;
+    else if (playPos > i) --playPos;
+    playlistChanged();
+}
+
+void BellafrateProcessor::playlistMove (int i, int delta)
+{
+    const int j = i + delta;
+    if (i < 0 || j < 0 || i >= playlistPaths.size() || j >= playlistPaths.size()) return;
+    playlistPaths.move (i, j);
+    if (playPos == i) playPos = j;
+    else if (playPos == j) playPos = i;
+    playlistChanged();
+}
+
+void BellafrateProcessor::playlistClear()
+{
+    playlistPaths.clear();
+    playPos = -1;
+    playlistChanged();
+}
+
+void BellafrateProcessor::playlistSelect (int i, bool play)
+{
+    if (i < 0 || i >= playlistPaths.size()) return;
+    const bool wasPlaying = shown.songPlaying.load();
+    if (wasPlaying && ! play) sendSongCommand (SongCmd::Stop);
+    if (addSongFile (juce::File (playlistPaths[i])).isNotEmpty()) return;
+    playPos = i;
+    if (play) sendSongCommand (SongCmd::PlayStop);   // il cambio di base ferma la vecchia, il comando fa partire la nuova
+    playlistChanged();
+}
+
+void BellafrateProcessor::playlistStep (int delta)
+{
+    if (playlistPaths.isEmpty()) return;
+    const int to = playPos < 0 ? 0 : juce::jlimit (0, playlistPaths.size() - 1, playPos + delta);
+    if (to == playPos) return;
+    playlistSelect (to, shown.songPlaying.load());
+}
+
+bool BellafrateProcessor::savePlaylist (const juce::File& f) const
+{
+    juce::String text ("#EXTM3U\n");
+    for (auto& p : playlistPaths) text << p << "\n";
+    return f.replaceWithText (text, false, false, "\n");
+}
+
+int BellafrateProcessor::loadPlaylist (const juce::File& f)
+{
+    // .m3u: una riga per file, percorsi assoluti o relativi alla cartella della playlist
+    juce::StringArray lines;
+    lines.addLines (f.loadFileAsString());
+    playlistPaths.clear();
+    playPos = -1;
+    for (auto l : lines)
+    {
+        l = l.trim();
+        if (l.isEmpty() || l.startsWithChar ('#')) continue;
+        const juce::File song = juce::File::isAbsolutePath (l) ? juce::File (l) : f.getParentDirectory().getChildFile (l);
+        if (song.existsAsFile()) playlistPaths.add (song.getFullPathName());
+    }
+    playlistChanged();
+    return playlistPaths.size();
+}
+
 void BellafrateProcessor::selectStyle (int index)
 {
     if (index < 0 || index >= (int) library.size()) return;
@@ -383,6 +544,16 @@ void BellafrateProcessor::pollTriggers (int sample) noexcept
         const bool v = on (raw.trig[(size_t) t]);
         if (v && ! lastTrigger[(size_t) t]) engine.command (triggerCmds[t], sample, sink);
         lastTrigger[(size_t) t] = v;
+    }
+    for (int t = 0; t < 3; ++t)
+    {
+        const bool v = raw.songTrig[t]->load() > 0.5f;
+        if (v && ! lastSongTrig[(size_t) t])
+        {
+            if (t == 0) player.command (SongCmd::PlayStop, sample, sink);
+            else stepRequest.fetch_add (t == 1 ? 1 : -1);
+        }
+        lastSongTrig[(size_t) t] = v;
     }
 }
 
@@ -664,6 +835,7 @@ void BellafrateProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     shown.chordRoot = st.chord.root; shown.chordType = st.chord.type; shown.chordBass = st.chord.bass; shown.chordValid = st.chord.valid;
     shown.activity = shown.activity.load() | activity;
     shown.songPlaying = player.playing(); shown.songPaused = player.paused();
+    shown.songEnds = player.endings();
     shown.songSyllable = player.syllable(); shown.songPos = player.position(); shown.songBpm = player.bpm() * raw.songSpeed->load();
 }
 
@@ -684,6 +856,9 @@ void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
             if (soundFontFiles[(size_t) i].existsAsFile())
                 xml.setAttribute (i == 0 ? juce::String ("soundfont") : "soundfont" + juce::String (i + 1), soundFontFiles[(size_t) i].getFullPathName());
     if (curSong >= 0 && curSong < (int) songs.size()) xml.setAttribute ("song", songs[(size_t) curSong].path);
+    auto* pl = xml.createNewChildElement ("PLAYLIST");
+    pl->setAttribute ("pos", playPos);
+    for (auto& p : playlistPaths) pl->createNewChildElement ("ITEM")->setAttribute ("path", p);
     auto* files = xml.createNewChildElement ("FILES");
     for (auto& e : library)
         if (e.source != "MBSTUDIO91") files->createNewChildElement ("FILE")->setAttribute ("path", e.source);
@@ -721,6 +896,13 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
         params.replaceState (tree);
     }
     if (const juce::File sf (xml->getStringAttribute ("song")); sf.existsAsFile()) addSongFile (sf);
+    if (auto* pl = xml->getChildByName ("PLAYLIST"))
+    {
+        playlistPaths.clear();
+        for (auto* it : pl->getChildWithTagNameIterator ("ITEM")) playlistPaths.add (it->getStringAttribute ("path"));
+        playPos = juce::jlimit (-1, playlistPaths.size() - 1, pl->getIntAttribute ("pos", -1));
+        playlistChanged();
+    }
     const auto source = xml->getStringAttribute ("source"), name = xml->getStringAttribute ("style");
     for (int i = 0; i < (int) library.size(); ++i)
         if (library[(size_t) i].source == source && library[(size_t) i].name == name)

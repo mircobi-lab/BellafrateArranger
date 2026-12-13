@@ -36,11 +36,11 @@ struct StyleEntry
 };
 }
 
-class BellafrateProcessor : public juce::AudioProcessor
+class BellafrateProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     BellafrateProcessor();
-    ~BellafrateProcessor() override = default;
+    ~BellafrateProcessor() override { stopTimer(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -88,6 +88,31 @@ public:
     void rescanSongs();
     void sendSongCommand (bfa::SongCmd c) { sendCommand ((bfa::Cmd) (int) c); }
 
+    // corrispondenza tra la voce chiesta dallo stile e il preset che suona (thread dei messaggi)
+    struct VoiceInfo
+    {
+        bool fromStyle = false;           // false: suono scelto nel pannello
+        int msb = 0, lsb = 0, prog = -1;  // voce chiesta
+        int quality = -1;                 // GmSynth::Quality
+        juce::String preset, rule;
+        int slot = 0, sfBank = 0, sfProg = 0;
+    };
+    VoiceInfo voiceInfo (int part) const;
+    juce::File writeSoundReport() const;  // testo con voci dello stile e preset dei SoundFont
+
+    // playlist (thread dei messaggi): percorsi dei file, posizione del brano in corso
+    const juce::StringArray& playlist() const noexcept { return playlistPaths; }
+    int playlistPos() const noexcept { return playPos; }
+    void playlistAdd (const juce::File&);
+    void playlistRemove (int index);
+    void playlistMove (int index, int delta);
+    void playlistClear();
+    void playlistSelect (int index, bool play);   // carica il brano; se play, parte
+    void playlistStep (int delta);                // PREC / SUCC: se la base suonava, la successiva parte subito
+    bool savePlaylist (const juce::File&) const;
+    int loadPlaylist (const juce::File&);         // brani trovati
+    std::function<void()> onPlaylistChanged;      // per il pannello
+
     // comandi dal pannello (qualsiasi thread)
     void sendCommand (bfa::Cmd);
     void requestPanic() { panicRequested = true; }
@@ -104,6 +129,7 @@ public:
         std::atomic<bool> songPlaying { false }, songPaused { false };
         std::atomic<int> songSyllable { -1 };
         std::atomic<double> songPos { 0 }, songBpm { 0 };
+        std::atomic<int> songEnds { 0 };
     } shown;
 
     juce::AudioProcessorValueTreeState params;
@@ -133,6 +159,11 @@ private:
     std::atomic<const bfa::Song*> wantedSong { nullptr };
     std::array<int, 16> songVol {}, songSent {};
     int lastSongBank = -1;
+    juce::StringArray playlistPaths;
+    int playPos = -1, seenEnds = 0;
+    std::atomic<int> stepRequest { 0 };           // dai comandi MIDI SUCC / PREC (thread audio)
+    void timerCallback() override;
+    void playlistChanged() { if (onPlaylistChanged) onPlaylistChanged(); }
     bfa::TestSounds sounds;
     std::vector<std::unique_ptr<bfa::GmSynth>> gmPool;      // proprietà del thread dei messaggi
     std::atomic<bfa::GmSynth*> gmActive { nullptr }, gmInUse { nullptr };
@@ -152,6 +183,7 @@ private:
     juce::MidiBuffer outBuf;
     bool lastInternal = true, lastMidiOn = true;
     std::array<bool, 32> lastTrigger {};
+    std::array<bool, 3> lastSongTrig {};
     std::array<int, bfa::NumOutParts> styleVol {}, sentVol {};
     std::array<int, bfa::NumOutParts> lastChannel {};
 
@@ -161,7 +193,8 @@ private:
         std::atomic<float>* tempo = nullptr, *syncHost = nullptr, *transpose = nullptr, *split = nullptr, *chordCh = nullptr,
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
                           *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr,
-                          *songSpeed = nullptr, *songBank = nullptr, *songDest = nullptr, *songLevel = nullptr;
+                          *songSpeed = nullptr, *songBank = nullptr, *songDest = nullptr, *songLevel = nullptr,
+                          *autoNext = nullptr, *songTrig[3] {};
         std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {}, bank {};
         std::array<std::atomic<float>*, bfa::NumParts> voice {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};

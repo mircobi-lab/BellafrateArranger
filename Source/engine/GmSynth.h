@@ -41,6 +41,18 @@ public:
 
     static const char* gmName (int program);                              // nomi General MIDI in italiano/inglese
 
+    // Ricerca della voce chiesta dallo stile (MSB, LSB, programma) nei preset del SoundFont.
+    // I SoundFont numerano i banchi in modi diversi: LSB come banco (XG), MSB come banco (GS),
+    // MSB*128+LSB (banchi a 14 bit, tipico delle conversioni Tyros) e 128 per le batterie.
+    enum Quality { None = -1, Substitute = 0, Probable = 1, Exact = 2 };
+    struct Preset { int bank, prog; std::string name; };
+    struct Match { int slot = -1, bank = 0, prog = 0; Quality quality = None; const char* name = ""; const char* rule = ""; };
+    Match match (int slot, int msb, int lsb, int prog, bool drums) const noexcept;
+    Match current (int part) const noexcept;                           // cosa suona adesso la parte
+    const std::vector<Preset>& presets (int slot) const noexcept { return list[(size_t) slot]; }
+    bool wideBanks (int slot) const noexcept { return wide[slot]; }
+    static bool isDrumBank (int msb) noexcept { return msb == 120 || msb == 126 || msb == 127; }
+
 private:
     GmSynth() = default;
     _fluid_hashtable_t* settings = nullptr;
@@ -48,6 +60,10 @@ private:
     double rate = 44100;
     std::array<std::string, maxBanks> files, errors;
     int sfId[maxBanks] = { -1, -1, -1, -1 };
+    std::array<std::vector<Preset>, maxBanks> list;     // ordinati per banco e programma
+    bool wide[maxBanks] = {};
+    const Preset* find (int slot, int bank, int prog) const noexcept;
+    Match chosen[32];
     struct Chan { int msb = 0, lsb = 0, prog = 0, bank = 0; } chan[32];
     void apply (int ch) noexcept;
     std::vector<float> tmpL, tmpR;

@@ -61,7 +61,8 @@ private:
     juce::TextButton soundFontButton { "SOUNDFONT" };
     // base MIDI / karaoke
     juce::ComboBox songBox, songBankBox, songDestBox;
-    juce::TextButton songLoad { "CARICA" }, songFolder { "CARTELLA" }, songPlay { "PLAY / STOP" }, songPause { "PAUSA" };
+    juce::TextButton songLoad { "CARICA" }, songFolder { "CARTELLA" }, songPlay { "PLAY / STOP" }, songPause { "PAUSA" },
+                     songPrev { "PREC" }, songNext { "SUCC" }, songList { "PLAYLIST" };
     juce::Slider songSpeed { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight }, songLevel { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     std::unique_ptr<APVTS::ComboBoxAttachment> songBankA, songDestA;
     std::unique_ptr<APVTS::SliderAttachment> songSpeedA, songLevelA;

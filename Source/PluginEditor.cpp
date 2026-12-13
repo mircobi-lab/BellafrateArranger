@@ -14,10 +14,10 @@ const char* stripNames[NumOutParts] = { "BATTERIA", "PERC", "BASSO", "ACC 1", "A
 // ordine nel mixer: batteria prima delle percussioni, come sugli arranger
 const int stripOrder[NumOutParts] = { Drum, Perc, Bass, Acc1, Acc2, Pad, Phr1, Phr2, Right, Lower };
 
-class PartsPanel : public juce::Component
+class PartsPanel : public juce::Component, private juce::Timer
 {
 public:
-    PartsPanel (juce::AudioProcessorValueTreeState& s, const juce::StringArray& bankNames)
+    PartsPanel (juce::AudioProcessorValueTreeState& s, const juce::StringArray& bankNames, BellafrateProcessor& pr) : proc (pr)
     {
         for (int i = 0; i < NumOutParts; ++i)
         {
@@ -41,8 +41,19 @@ public:
             r.name = stripNames[i];
             rows.push_back (r);
         }
-        setSize (808, 58 + NumOutParts * 32);
+        addAndMakeVisible (report);
+        report.setTooltip ("Scrive in Documenti/MBStudio91/BellafrateArranger/Report-suoni.txt le voci dello stile e l'elenco dei preset dei SoundFont");
+        report.onClick = [this]
+        {
+            const auto f = proc.writeSoundReport();
+            f.revealToUser();
+            reportNote = "SCRITTO " + ui::upper (f.getFileName());
+            repaint();
+        };
+        setSize (1196, 58 + NumOutParts * 32 + 44);
+        startTimerHz (4);
     }
+    void timerCallback() override { repaint (806, 50, 390, NumOutParts * 32 + 10); }
     void paint (juce::Graphics& g) override
     {
         ui::paintChassis (g, getLocalBounds());
@@ -51,6 +62,31 @@ public:
         ui::paintPrinted (g, { 288.f, 32.f, 150.f, 18.f }, "USCITA", 14.f, juce::Justification::centredLeft, C::printDim);
         ui::paintPrinted (g, { 448.f, 32.f, 260.f, 18.f }, "SUONO", 14.f, juce::Justification::centredLeft, C::printDim);
         ui::paintPrinted (g, { 716.f, 32.f, 90.f, 18.f }, "CANALE MIDI", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 812.f, 32.f, 380.f, 18.f }, "VOCE CHIESTA (MSB/LSB/PC) E PRESET CHE SUONA", 14.f, juce::Justification::centredLeft, C::printDim);
+        const juce::Colour led[] = { C::ledRed, C::ledAmber, C::ledGreen };
+        const char* tag[] = { "SOSTITUITO", "PROBABILE", "ESATTO" };
+        int counts[3] = {};
+        for (size_t i = 0; i < rows.size(); ++i)
+        {
+            const auto v = proc.voiceInfo (stripOrder[i]);
+            const float y = 54.f + (float) i * 32.f;
+            if (v.prog < 0) continue;
+            if (v.quality >= 0) ++counts[v.quality];
+            ui::paintLed (g, { 818.f, y + 13.f }, 4.f, v.quality >= 0 ? led[v.quality] : C::ledRed, 1.f);
+            const juce::String asked = v.fromStyle ? juce::String (v.msb) + "/" + juce::String (v.lsb) + "/" + juce::String (v.prog) : juce::String ("PANNELLO");
+            ui::paintPrinted (g, { 828.f, y, 86.f, 26.f }, asked, 14.f, juce::Justification::centredLeft, C::printDim);
+            g.setColour (C::print);
+            g.setFont (ui::Fonts::bold (15.f));
+            g.drawText (ui::upper (v.preset), juce::Rectangle<float> (916.f, y, 172.f, 26.f), juce::Justification::centredLeft, true);
+            ui::paintPrinted (g, { 1090.f, y, 104.f, 26.f }, v.quality >= 0 ? tag[v.quality] : "NESSUNO", 13.f, juce::Justification::centredLeft,
+                              v.quality == 2 ? C::print : C::printDim);
+        }
+        const float by = 58.f + NumOutParts * 32.f + 8.f;
+        ui::paintPrinted (g, { 180.f, by, 1000.f, 26.f },
+                          reportNote.isNotEmpty() ? reportNote
+                                                  : "VOCI ESATTE " + juce::String (counts[2]) + "   PROBABILI " + juce::String (counts[1]) + "   SOSTITUITE " + juce::String (counts[0])
+                                                        + "   (ESATTO: IL SOUNDFONT HA QUELLA VOCE CON QUEL NUMERO)",
+                          14.f, juce::Justification::centredLeft, C::printDim);
         for (size_t i = 0; i < rows.size(); ++i)
         {
             ui::paintPrinted (g, { 12.f, 54.f + (float) i * 32.f, 104.f, 26.f }, rows[i].name, 15.f);
@@ -68,14 +104,122 @@ public:
             if (rows[i].voice != nullptr) rows[i].voice->setBounds (448, y, 258, 26);
             rows[i].channel->setBounds (716, y, 80, 26);
         }
+        report.setBounds (12, 58 + NumOutParts * 32 + 8, 156, 26);
     }
 private:
     struct Row { juce::ComboBox* bank = nullptr; juce::ComboBox* dest = nullptr; juce::ComboBox* voice = nullptr; juce::ComboBox* channel = nullptr; const char* name = ""; };
     juce::OwnedArray<juce::ComboBox> boxes;
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
     std::vector<Row> rows;
+    BellafrateProcessor& proc;
+    juce::TextButton report { "REPORT SUONI" };
+    juce::String reportNote;
 };
 }
+
+
+// Playlist: elenco delle basi in ordine di esecuzione, doppio clic per suonarne una
+class PlaylistPanel : public juce::Component, private juce::ListBoxModel
+{
+public:
+    PlaylistPanel (BellafrateProcessor& p, juce::LookAndFeel& lf) : proc (p)
+    {
+        list.setModel (this);
+        list.setRowHeight (26);
+        list.setColour (juce::ListBox::backgroundColourId, C::recess);
+        list.setColour (juce::ListBox::outlineColourId, C::recessEdge);
+        list.setOutlineThickness (1);
+        list.setTitle ("Playlist");
+        addAndMakeVisible (list);
+        for (auto* b : { &addCur, &addFile, &remove, &up, &down, &clear, &open, &save, &autoNext }) { addAndMakeVisible (*b); b->setLookAndFeel (&lf); }
+        autoNext.setClickingTogglesState (true);
+        autoAtt = ui::attach<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.params, "autonext", autoNext);
+        autoNext.setTooltip ("Acceso: alla fine di una base parte la successiva. Spento: la successiva resta pronta, parte con PLAY");
+        addCur.onClick = [this]
+        {
+            if (proc.currentSong() >= 0) proc.playlistAdd (juce::File (proc.songEntry (proc.currentSong()).path));
+        };
+        addFile.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Aggiungi basi alla playlist", userSongFolder(), "*.mid;*.midi;*.kar");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                                  [this] (const juce::FileChooser& fc) { for (auto& f : fc.getResults()) proc.playlistAdd (f); });
+        };
+        remove.onClick = [this] { proc.playlistRemove (list.getSelectedRow()); };
+        up.onClick = [this] { const int r = list.getSelectedRow(); proc.playlistMove (r, -1); list.selectRow (r - 1); };
+        down.onClick = [this] { const int r = list.getSelectedRow(); proc.playlistMove (r, 1); list.selectRow (r + 1); };
+        clear.onClick = [this] { proc.playlistClear(); };
+        open.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Apri una playlist", userSongFolder(), "*.m3u;*.m3u8");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) proc.loadPlaylist (fc.getResult()); });
+        };
+        save.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Salva la playlist", userSongFolder().getChildFile ("Playlist.m3u"), "*.m3u");
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      auto f = fc.getResult();
+                                      if (f == juce::File()) return;
+                                      if (! f.hasFileExtension ("m3u;m3u8")) f = f.withFileExtension ("m3u");
+                                      proc.savePlaylist (f);
+                                  });
+        };
+        proc.onPlaylistChanged = [this] { list.updateContent(); list.repaint(); };
+        setSize (560, 470);
+    }
+    ~PlaylistPanel() override
+    {
+        proc.onPlaylistChanged = nullptr;
+        for (auto* b : { &addCur, &addFile, &remove, &up, &down, &clear, &open, &save, &autoNext }) b->setLookAndFeel (nullptr);
+    }
+    void paint (juce::Graphics& g) override
+    {
+        ui::paintChassis (g, getLocalBounds());
+        ui::paintChip (g, { 12.f, 8.f, 96.f, 18.f }, "PLAYLIST");
+        ui::paintPrinted (g, { 120.f, 8.f, 420.f, 18.f }, juce::String (proc.playlist().size()) + " BASI   DOPPIO CLIC PER SUONARE", 13.f,
+                          juce::Justification::centredLeft, C::printDim);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12).withTrimmedTop (24);
+        auto side = r.removeFromRight (150);
+        r.removeFromRight (10);
+        list.setBounds (r);
+        for (auto* b : { &addCur, &addFile, &remove, &up, &down, &clear, &open, &save })
+        {
+            b->setBounds (side.removeFromTop (30));
+            side.removeFromTop (6);
+        }
+        autoNext.setBounds (side.removeFromBottom (30));
+    }
+private:
+    BellafrateProcessor& proc;
+    juce::ListBox list;
+    juce::TextButton addCur { "+ BASE SCELTA" }, addFile { "+ FILE" }, remove { "TOGLI" }, up { "SU" }, down { juce::String::fromUTF8 ("GIÙ") },
+                     clear { "SVUOTA" }, open { "APRI .M3U" }, save { "SALVA .M3U" }, autoNext { "AUTO" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> autoAtt;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    int getNumRows() override { return proc.playlist().size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (row < 0 || row >= proc.playlist().size()) return;
+        if (selected) { g.setColour (C::keyEdge.withAlpha (0.6f)); g.fillRect (0, 0, w, h); }
+        const bool cur = row == proc.playlistPos();
+        if (cur) ui::paintLed (g, { 12.f, h * 0.5f }, 4.f, proc.shown.songPlaying.load() ? C::ledGreen : C::ledAmber, 1.f);
+        g.setColour (C::printDim);
+        g.setFont (ui::Fonts::label (15.f));
+        g.drawText (juce::String (row + 1), juce::Rectangle<int> (22, 0, 28, h), juce::Justification::centredRight);
+        g.setColour (cur ? C::print : C::print.withAlpha (0.85f));
+        g.setFont (cur ? ui::Fonts::bold (16.f) : ui::Fonts::label (16.f));
+        g.drawText (ui::upper (juce::File (proc.playlist()[row]).getFileNameWithoutExtension()), juce::Rectangle<int> (58, 0, w - 64, h),
+                    juce::Justification::centredLeft, true);
+    }
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { proc.playlistSelect (row, true); }
+};
 
 BellafrateEditor::ArrButton& BellafrateEditor::arr (const char* text, Cmd cmd, int sec, const char* paramId)
 {
@@ -277,6 +421,19 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     songPlay.getProperties().set ("ledColour", ledGreen);
     songPause.getProperties().set ("ledColour", ledAmber);
     songPlay.onClick = [this] { proc.sendSongCommand (SongCmd::PlayStop); };
+    for (auto* b : { &songPrev, &songNext, &songList }) addAndMakeVisible (*b);
+    songPrev.onClick = [this] { proc.playlistStep (-1); };
+    songNext.onClick = [this] { proc.playlistStep (1); };
+    mbstudio::midi::tag (songPrev, "songprev");
+    mbstudio::midi::tag (songNext, "songnext");
+    mbstudio::midi::tag (songPlay, "songplay");
+    songList.setTooltip ("Apre la playlist: ordine delle basi, AUTO per passare da sola alla successiva");
+    songList.onClick = [this]
+    {
+        auto panel = std::make_unique<PlaylistPanel> (proc, lnf);
+        panel->setLookAndFeel (&lnf);
+        juce::CallOutBox::launchAsynchronously (std::move (panel), songList.getScreenBounds(), nullptr);
+    };
     songPause.onClick = [this] { proc.sendSongCommand (SongCmd::Pause); };
     for (int b = 0; b < BellafrateProcessor::numBanks; ++b) songBankBox.addItem ("BANCO " + juce::String (b + 1), b + 1);
     for (auto* item : { "INTERNO", "MIDI", "INTERNO + MIDI" }) songDestBox.addItem (item, songDestBox.getNumItems() + 1);
@@ -338,7 +495,9 @@ void BellafrateEditor::paintLyrics (juce::Graphics& g, juce::Rectangle<float> r)
     if (idx < 0) return;
     const auto* sg = proc.songEntry (idx).song.get();
     if (sg == nullptr) return;
-    ui::paintPrinted (g, r.removeFromTop (18), "BASE", 14.f, juce::Justification::centredLeft, C::printDim);
+    juce::String head ("BASE");
+    if (proc.playlistPos() >= 0) head << "   PLAYLIST " << (proc.playlistPos() + 1) << " DI " << proc.playlist().size();
+    ui::paintPrinted (g, r.removeFromTop (18), head, 14.f, juce::Justification::centredLeft, C::printDim);
     g.setColour (C::print);
     g.setFont (ui::Fonts::display (30.f));
     g.drawFittedText (ui::upper (juce::String::fromUTF8 (sg->title.c_str())), r.removeFromTop (36).toNearestInt(), juce::Justification::centredLeft, 1);
@@ -384,7 +543,7 @@ void BellafrateEditor::showChannels()
         const auto n = proc.soundFontName (b);
         banks.add (juce::String (b + 1) + " " + (n.isEmpty() ? juce::String ("(VUOTO)") : ui::upper (n)));
     }
-    auto panel = std::make_unique<PartsPanel> (proc.params, banks);
+    auto panel = std::make_unique<PartsPanel> (proc.params, banks, proc);
     panel->setLookAndFeel (&lnf);
     juce::CallOutBox::launchAsynchronously (std::move (panel), channelsButton.getScreenBounds(), nullptr);
 }
@@ -578,8 +737,8 @@ void BellafrateEditor::paint (juce::Graphics& g)
     {
         ui::paintEngravedLine (g, { (float) songArea.getX() - 12.f, (float) songArea.getY() + 4 }, { (float) songArea.getX() - 12.f, (float) songArea.getBottom() - 30 });
         ui::paintChip (g, songArea.toFloat().withHeight (20).withWidth (128), "BASE MIDI / KAR");
-        ui::paintPrinted (g, songSpeed.getBounds().toFloat().translated (0, -18).withHeight (16), juce::String::fromUTF8 ("VELOCITÀ"), 14.f, juce::Justification::centredLeft, C::printDim);
-        ui::paintPrinted (g, songLevel.getBounds().toFloat().translated (0, -18).withHeight (16), "VOLUME BASE", 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, songSpeed.getBounds().toFloat().translated (0, -16).withHeight (15), juce::String::fromUTF8 ("VELOCITÀ"), 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, songLevel.getBounds().toFloat().translated (0, -16).withHeight (15), "VOLUME BASE", 14.f, juce::Justification::centredLeft, C::printDim);
     }
 
     for (int i = 0; i < strips.size(); ++i)
@@ -712,18 +871,22 @@ void BellafrateEditor::resized()
         }
         m.removeFromLeft (18);
         songArea = juce::Rectangle<int> (m.getX(), mixArea.getY(), mixArea.getRight() - m.getX(), mixArea.getHeight());
-        auto a = songArea.withTrimmedTop (28);
-        songBox.setBounds (a.removeFromTop (28)); a.removeFromTop (6);
-        auto r2 = a.removeFromTop (28);
+        auto a = songArea.withTrimmedTop (26);
+        songBox.setBounds (a.removeFromTop (26)); a.removeFromTop (5);
+        auto r2 = a.removeFromTop (26);
         songLoad.setBounds (r2.removeFromLeft (88)); r2.removeFromLeft (6);
         songFolder.setBounds (r2.removeFromLeft (98)); r2.removeFromLeft (6);
-        songBankBox.setBounds (r2); a.removeFromTop (6);
-        auto r3 = a.removeFromTop (30);
+        songBankBox.setBounds (r2); a.removeFromTop (5);
+        auto r3 = a.removeFromTop (28);
         songPlay.setBounds (r3.removeFromLeft (128)); r3.removeFromLeft (6);
         songPause.setBounds (r3.removeFromLeft (92)); r3.removeFromLeft (6);
-        songDestBox.setBounds (r3); a.removeFromTop (6);
-        a.removeFromTop (16);   // etichette VELOCITÀ e VOLUME
-        auto r4 = a.removeFromTop (24);
+        songDestBox.setBounds (r3); a.removeFromTop (5);
+        auto r5 = a.removeFromTop (26);
+        songPrev.setBounds (r5.removeFromLeft (80)); r5.removeFromLeft (6);
+        songNext.setBounds (r5.removeFromLeft (80)); r5.removeFromLeft (6);
+        songList.setBounds (r5); a.removeFromTop (4);
+        a.removeFromTop (15);   // etichette VELOCITÀ e VOLUME
+        auto r4 = a.removeFromTop (22);
         songSpeed.setBounds (r4.removeFromLeft (r4.getWidth() / 2 - 6)); r4.removeFromLeft (12);
         songLevel.setBounds (r4);
     }

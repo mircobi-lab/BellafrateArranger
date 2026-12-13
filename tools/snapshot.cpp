@@ -38,7 +38,9 @@ int main (int argc, char** argv)
     {
         // base karaoke: parte la base, l'arranger si ferma
         std::printf ("base: %s\n", proc.addSongFile (juce::File (songFile)).toRawUTF8());
-        proc.sendSongCommand (bfa::SongCmd::PlayStop);
+        proc.playlistAdd (juce::File (songFile));
+        proc.playlistAdd (juce::File (songFile));
+        proc.playlistSelect (0, true);
     }
     float pk = 0;
     int outEvents = 0;
@@ -52,6 +54,15 @@ int main (int argc, char** argv)
         pk = juce::jmax (pk, buf.getMagnitude (0, block));
     }
     std::printf ("picco %.3f, eventi MIDI in uscita %d, soundfont %s\n", pk, outEvents, proc.soundFontName().toRawUTF8());
+    if (songFile != nullptr && std::getenv ("BFA_SONG_END"))
+    {
+        // la base arriva in fondo: con AUTO deve partire la seconda della playlist
+        int guard = 0;
+        while (proc.shown.songPlaying.load() && ++guard < 20000) { proc.processBlock (buf, midi); midi.clear(); }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        for (int i = 0; i < 20; ++i) { proc.processBlock (buf, midi); midi.clear(); }
+        std::printf ("fine base dopo %d blocchi: playlist alla %d, suona %d\n", guard, proc.playlistPos() + 1, (int) proc.shown.songPlaying.load());
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
     if (std::getenv ("BFA_PANEL"))
@@ -65,7 +76,14 @@ int main (int argc, char** argv)
             for (auto* ch : c.getChildren()) if (auto* r = find (*ch)) return r;
             return nullptr;
         };
-        if (auto* b = find (*ed)) b->triggerClick();
+        const juce::String which = std::getenv ("BFA_PANEL_BUTTON") ? std::getenv ("BFA_PANEL_BUTTON") : "PARTI";
+        std::function<juce::Button* (juce::Component&)> findT = [&] (juce::Component& c) -> juce::Button*
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == which) return b;
+            for (auto* ch : c.getChildren()) if (auto* r = findT (*ch)) return r;
+            return nullptr;
+        };
+        if (auto* b = findT (*ed)) b->triggerClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (6000);
         return 0;
     }

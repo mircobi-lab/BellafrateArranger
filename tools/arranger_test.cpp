@@ -261,6 +261,45 @@ int main (int argc, char** argv)
         writeWav (argv[3], L, R, sr);
         return failures ? 1 : 0;
     }
+#if BFA_WITH_GM
+    if (argc >= 4 && std::strcmp (argv[1], "voices") == 0)
+    {
+        // voce chiesta dallo stile, parte per parte, e preset scelto nel SoundFont
+        Style st;
+        std::string err;
+        if (! loadFile (argv[2], st)) return 1;
+        std::vector<std::string> banks;
+        for (int i = 3; i < argc; ++i) banks.push_back (argv[i]);
+        auto gm = GmSynth::create (banks, 44100, err);
+        if (gm == nullptr) { std::printf ("SoundFont: %s\n", err.c_str()); return 1; }
+        for (int b = 0; b < (int) banks.size(); ++b)
+            std::printf ("banco %d: %zu preset, numerazione %s\n", b + 1, gm->presets (b).size(), gm->wideBanks (b) ? "a 14 bit (MSB*128+LSB)" : "XG/GS (banchi 0-128)");
+        const char* q[] = { "SOSTITUITO", "PROBABILE", "ESATTO" };
+        int exact = 0, total = 0;
+        for (int p = 0; p < NumParts; ++p)
+        {
+            int msb = -1, lsb = 0, prog = -1;
+            for (auto& c : st.setup[(size_t) p])
+            {
+                if (c.status == 0xb0 && c.d1 == 0) msb = c.d2;
+                if (c.status == 0xb0 && c.d1 == 32) lsb = c.d2;
+                if (c.status == 0xc0) prog = c.d1;
+            }
+            if (prog < 0) continue;
+            const bool drums = p == Drum || p == Perc || GmSynth::isDrumBank (msb);
+            for (int b = 0; b < (int) banks.size(); ++b)
+            {
+                const auto m = gm->match (b, drums && ! GmSynth::isDrumBank (msb) ? 127 : std::max (0, msb), lsb, prog, drums);
+                ++total;
+                if (m.quality == GmSynth::Exact) ++exact;
+                std::printf ("  %-6s banco %d  MSB %3d LSB %3d PC %3d  ->  %-22s (banco sf %d, prog %d) %s, regola %s\n", partName (p), b + 1,
+                             std::max (0, msb), lsb, prog, m.name, m.bank, m.prog, m.quality >= 0 ? q[m.quality] : "NESSUNO", m.rule);
+            }
+        }
+        std::printf ("voci esatte: %d su %d\n", exact, total);
+        return 0;
+    }
+#endif
     if (argc >= 3 && std::strcmp (argv[1], "song") == 0)
     {
         std::ifstream f (argv[2], std::ios::binary);
