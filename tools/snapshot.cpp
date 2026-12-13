@@ -71,6 +71,44 @@ int main (int argc, char** argv)
         for (int i = 0; i < 20; ++i) { proc.processBlock (buf, midi); midi.clear(); }
         std::printf ("fine base dopo %d blocchi: playlist alla %d, suona %d\n", guard, proc.playlistPos() + 1, (int) proc.shown.songPlaying.load());
     }
+    if (std::getenv ("BFA_REGTEST"))
+    {
+        // registrazioni: memorizza, cambia tutto, richiama; poi banco su file; poi Launchpad e Push finti
+        auto setP = [&] (const char* id, float v) { auto* p = proc.params.getParameter (id); p->setValueNotifyingHost (proc.params.getParameterRange (id).convertTo0to1 (v)); };
+        auto getP = [&] (const char* id) { return proc.params.getRawParameterValue (id)->load(); };
+        auto pump = [&] { for (int i = 0; i < 4; ++i) { proc.processBlock (buf, midi); midi.clear(); } juce::MessageManager::getInstance()->runDispatchLoopUntil (120); };
+        proc.selectStyle (1); setP ("tempo", 171); setP ("transpose", -2); setP ("vol_2", 0.33f); proc.sendCommand (bfa::Cmd::VarC); pump();
+        proc.storeRegistration (2);
+        proc.selectStyle (0); setP ("tempo", 99); setP ("transpose", 0); setP ("vol_2", 0.9f); proc.sendCommand (bfa::Cmd::VarA); pump();
+        proc.recallRegistration (2); pump();
+        std::printf ("richiamo: stile %d tempo %.0f transpose %.0f vol basso %.2f variante %d (attesi 1 171 -2 0.33 %d)\n",
+                     proc.currentStyle(), getP ("tempo"), getP ("transpose"), getP ("vol_2"), proc.shown.mainVar.load(), (int) bfa::MainC);
+        const auto f = bfa::userRegFolder().getChildFile ("Prova.bfareg");
+        std::printf ("salva %d\n", (int) proc.saveRegBank (f));
+        proc.newRegBank();
+        std::printf ("dopo NUOVO: usata %d\n", (int) proc.registration (2).used);
+        const bool loaded = proc.loadRegBank (f);
+        std::printf ("carica %d: usata %d stile %s\n", (int) loaded, (int) proc.registration (2).used, proc.registration (2).styleName.toRawUTF8());
+        for (int kind : { 1, 2 })
+        {
+            auto& pad = proc.surface();
+            pad.setKind ((ControlSurface::Kind) kind);
+            int leds = 0;
+            pad.sendHook = [&] (const juce::MidiMessage&) { ++leds; };
+            pad.refreshNow();
+            const int all = leds;
+            setP ("tempo", 99); proc.selectStyle (0); pump();
+            leds = 0;
+            // tasto registrazione 3: Launchpad nota 2 (riga 0), Push nota 36+7*8+2 = 94
+            pad.inject (juce::MidiMessage::noteOn (1, kind == 1 ? 2 : 94, (juce::uint8) 127)); pump();
+            std::printf ("%s: %d luci al via, %d cambiate dopo il tasto 3, tempo %.0f stile %d\n", kind == 1 ? "Launchpad" : "Push 2", all, leds, getP ("tempo"), proc.currentStyle());
+            // tasto in alto TEMPO+ (Launchpad CC 109, Push CC 107)
+            pad.inject (juce::MidiMessage::controllerEvent (1, kind == 1 ? 109 : 107, 127)); pump();
+            std::printf ("  tempo+ -> %.0f\n", getP ("tempo"));
+            pad.sendHook = nullptr;
+            pad.setKind (ControlSurface::None);
+        }
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
     if (std::getenv ("BFA_PANEL"))

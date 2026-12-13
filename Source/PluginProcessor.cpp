@@ -94,6 +94,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "songspeed", 1 }, "Velocita base", NormalisableRange<float> (0.5f, 1.5f, 0.01f), 1.f,
                                                   AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (roundToInt (v * 100.f)) + "%"; })
                                                                                  .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue() / 100.f; })));
+    for (int i = 1; i <= 8; ++i)
+        l.add (std::make_unique<AudioParameterBool> (ParameterID { "reg" + String (i), 1 }, "Registrazione " + String (i), false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "regbankdown", 1 }, "Banco registrazioni precedente", false));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "regbankup", 1 }, "Banco registrazioni successivo", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "autonext", 1 }, "Playlist: brano dopo da solo", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "songplay", 1 }, "Base play/stop", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "songnext", 1 }, "Base successiva", false));
@@ -105,6 +109,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
                                                                                  .withValueFromStringFunction ([] (const String& t) { return t.getFloatValue() / 100.f; })));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "lowervoice", 1 }, "Suono sinistra", gm, 48));
     return l;
+}
+
+juce::File userRegFolder()
+{
+    auto f = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("MBStudio91").getChildFile ("BellafrateArranger").getChildFile ("Registrazioni");
+    f.createDirectory();
+    return f;
 }
 
 juce::File userSongFolder()
@@ -134,6 +145,19 @@ BellafrateProcessor::BellafrateProcessor()
     raw.lower = g ("lower"); raw.autoFill = g ("autofill"); raw.internal = g ("internal"); raw.midiOut = g ("midiout"); raw.master = g ("master");
     raw.rightVoice = g ("rightvoice"); raw.lowerVoice = g ("lowervoice");
     raw.autoNext = g ("autonext");
+    for (int i = 0; i < numRegs; ++i) raw.regTrig[i] = g ("reg" + juce::String (i + 1));
+    raw.regTrig[numRegs] = g ("regbankdown"); raw.regTrig[numRegs + 1] = g ("regbankup");
+    // cosa entra in una registrazione: niente tasti momentanei, niente comandi delle basi, niente sincronia col DAW
+    for (auto* prm : getParameters())
+        if (auto* wp = dynamic_cast<juce::AudioProcessorParameterWithID*> (prm))
+        {
+            const auto id = wp->paramID;
+            static const juce::StringArray keep { "tempo", "transpose", "split", "chordch", "chordmode", "memory", "bassinv", "lower", "autofill",
+                                                  "internal", "midiout", "master", "rightvoice", "lowervoice" };
+            if (keep.contains (id) || id.startsWith ("vol_") || id.startsWith ("ch_") || id.startsWith ("mute_") || id.startsWith ("dest_")
+                || id.startsWith ("bank_") || id.startsWith ("voice_"))
+                regParamIds.add (id);
+        }
     raw.songTrig[0] = g ("songplay"); raw.songTrig[1] = g ("songnext"); raw.songTrig[2] = g ("songprev");
     raw.songSpeed = g ("songspeed"); raw.songBank = g ("songbank"); raw.songDest = g ("songdest"); raw.songLevel = g ("songvol");
     songVol.fill (100);
@@ -165,6 +189,7 @@ BellafrateProcessor::BellafrateProcessor()
     rescanUserFolder();
     selectStyle (0);
     formats.registerBasicFormats();
+    pad = std::make_unique<ControlSurface> (*this);
     rescanSongs();
     startTimerHz (20);
 
@@ -448,6 +473,144 @@ void BellafrateProcessor::selectSong (int index)
     wantedSong.store (e.song.get());
 }
 
+void BellafrateProcessor::storeRegistration (int i)
+{
+    if (i < 0 || i >= numRegs) return;
+    auto& r = regs[(size_t) i];
+    r.used = true;
+    r.values.clear();
+    for (auto& id : regParamIds)
+        if (auto* prm = dynamic_cast<juce::RangedAudioParameter*> (params.getParameter (id)))
+            r.values.set (juce::Identifier (id), prm->convertFrom0to1 (prm->getValue()));
+    if (current >= 0 && current < (int) library.size())
+    {
+        r.styleSource = library[(size_t) current].source;
+        r.styleName = library[(size_t) current].name;
+    }
+    const int mv = shown.mainVar.load() - MainA;
+    r.mainVar = mv >= 0 && mv < 4 ? mv : -1;
+    r.name = r.styleName;
+    lastReg = i;
+    regDirty = true;
+    regsChanged();
+}
+
+void BellafrateProcessor::clearRegistration (int i)
+{
+    if (i < 0 || i >= numRegs) return;
+    regs[(size_t) i] = {};
+    if (lastReg == i) lastReg = -1;
+    regDirty = true;
+    regsChanged();
+}
+
+void BellafrateProcessor::recallRegistration (int i)
+{
+    if (i < 0 || i >= numRegs || ! regs[(size_t) i].used) return;
+    const auto& r = regs[(size_t) i];
+    // prima lo stile (porta il suo tempo), poi i valori salvati, che vincono
+    for (int k = 0; k < (int) library.size(); ++k)
+        if (library[(size_t) k].source == r.styleSource && library[(size_t) k].name == r.styleName)
+        {
+            if (k != current) selectStyle (k);
+            break;
+        }
+    for (auto& v : r.values)
+        if (auto* prm = dynamic_cast<juce::RangedAudioParameter*> (params.getParameter (v.name.toString())))
+            prm->setValueNotifyingHost (prm->convertTo0to1 ((float) (double) v.value));
+    if (r.mainVar >= 0) sendCommand ((Cmd) ((int) Cmd::VarA + r.mainVar));
+    lastReg = i;
+    regsChanged();
+}
+
+juce::XmlElement BellafrateProcessor::regBankToXml() const
+{
+    juce::XmlElement x ("BFAREG");
+    x.setAttribute ("version", 1);
+    for (int i = 0; i < numRegs; ++i)
+    {
+        const auto& r = regs[(size_t) i];
+        if (! r.used) continue;
+        auto* e = x.createNewChildElement ("REG");
+        e->setAttribute ("index", i + 1);
+        e->setAttribute ("name", r.name);
+        e->setAttribute ("styleSource", r.styleSource);
+        e->setAttribute ("style", r.styleName);
+        e->setAttribute ("var", r.mainVar);
+        for (auto& v : r.values)
+        {
+            auto* pv = e->createNewChildElement ("PARAM");
+            pv->setAttribute ("id", v.name.toString());
+            pv->setAttribute ("value", (double) v.value);
+        }
+    }
+    return x;
+}
+
+void BellafrateProcessor::regBankFromXml (const juce::XmlElement& x)
+{
+    for (auto& r : regs) r = {};
+    for (auto* e : x.getChildWithTagNameIterator ("REG"))
+    {
+        const int i = e->getIntAttribute ("index") - 1;
+        if (i < 0 || i >= numRegs) continue;
+        auto& r = regs[(size_t) i];
+        r.used = true;
+        r.name = e->getStringAttribute ("name");
+        r.styleSource = e->getStringAttribute ("styleSource");
+        r.styleName = e->getStringAttribute ("style");
+        r.mainVar = e->getIntAttribute ("var", -1);
+        for (auto* pv : e->getChildWithTagNameIterator ("PARAM"))
+            r.values.set (juce::Identifier (pv->getStringAttribute ("id")), pv->getDoubleAttribute ("value"));
+    }
+    lastReg = -1;
+}
+
+juce::Array<juce::File> BellafrateProcessor::regBankFiles() const
+{
+    auto files = userRegFolder().findChildFiles (juce::File::findFiles, false, "*.bfareg");
+    files.sort();
+    return files;
+}
+
+bool BellafrateProcessor::saveRegBank (const juce::File& f)
+{
+    if (! regBankToXml().writeTo (f)) return false;
+    regBank = f;
+    regDirty = false;
+    regsChanged();
+    return true;
+}
+
+bool BellafrateProcessor::loadRegBank (const juce::File& f)
+{
+    auto x = juce::XmlDocument::parse (f);
+    if (x == nullptr || ! x->hasTagName ("BFAREG")) return false;
+    regBankFromXml (*x);
+    regBank = f;
+    regDirty = false;
+    regsChanged();
+    return true;
+}
+
+void BellafrateProcessor::newRegBank()
+{
+    for (auto& r : regs) r = {};
+    regBank = juce::File();
+    lastReg = -1;
+    regDirty = false;
+    regsChanged();
+}
+
+void BellafrateProcessor::stepRegBank (int delta)
+{
+    const auto files = regBankFiles();
+    if (files.isEmpty()) return;
+    int at = files.indexOf (regBank);
+    at = at < 0 ? (delta > 0 ? 0 : files.size() - 1) : juce::jlimit (0, files.size() - 1, at + delta);
+    if (files[at] != regBank) loadRegBank (files[at]);
+}
+
 BellafrateProcessor::VoiceInfo BellafrateProcessor::voiceInfo (int part) const
 {
     VoiceInfo v;
@@ -517,6 +680,8 @@ void BellafrateProcessor::timerCallback()
 {
     collectLoaded();
     releaseUnusedClips();
+    if (const int r = regRequest.exchange (-1); r >= 0) recallRegistration (r);
+    if (const int d = regBankRequest.exchange (0); d != 0) stepRegBank (d);
     // fine di una base: si prepara la successiva della playlist e, con AUTO, parte
     if (const int e = shown.songEnds.load(); e != seenEnds)
     {
@@ -662,6 +827,16 @@ void BellafrateProcessor::pollTriggers (int sample) noexcept
         const bool v = on (raw.trig[(size_t) t]);
         if (v && ! lastTrigger[(size_t) t]) engine.command (triggerCmds[t], sample, sink);
         lastTrigger[(size_t) t] = v;
+    }
+    for (int t = 0; t < numRegs + 2; ++t)
+    {
+        const bool v = raw.regTrig[t]->load() > 0.5f;
+        if (v && ! lastRegTrig[(size_t) t])
+        {
+            if (t < numRegs) regRequest.store (t);
+            else regBankRequest.fetch_add (t == numRegs ? -1 : 1);
+        }
+        lastRegTrig[(size_t) t] = v;
     }
     for (int t = 0; t < 3; ++t)
     {
@@ -999,6 +1174,14 @@ void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
             if (soundFontFiles[(size_t) i].existsAsFile())
                 xml.setAttribute (i == 0 ? juce::String ("soundfont") : "soundfont" + juce::String (i + 1), soundFontFiles[(size_t) i].getFullPathName());
     if (curSong >= 0 && curSong < (int) songs.size()) xml.setAttribute ("song", songs[(size_t) curSong].path);
+    {
+        xml.setAttribute ("surface", (int) pad->kind());
+        auto* rb = xml.createNewChildElement ("REGBANK");
+        rb->setAttribute ("file", regBank.getFullPathName());
+        rb->setAttribute ("last", lastReg);
+        rb->setAttribute ("dirty", regDirty);
+        rb->addChildElement (new juce::XmlElement (regBankToXml()));
+    }
     auto* pl = xml.createNewChildElement ("PLAYLIST");
     pl->setAttribute ("pos", playPos);
     for (auto& p : playlistPaths) pl->createNewChildElement ("ITEM")->setAttribute ("path", p);
@@ -1039,6 +1222,15 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
         params.replaceState (tree);
     }
     if (const juce::File sf (xml->getStringAttribute ("song")); sf.existsAsFile()) addSongFile (sf);
+    pad->setKind ((ControlSurface::Kind) xml->getIntAttribute ("surface", 0));
+    if (auto* rb = xml->getChildByName ("REGBANK"))
+    {
+        if (auto* x = rb->getChildByName ("BFAREG")) regBankFromXml (*x);
+        regBank = juce::File (rb->getStringAttribute ("file"));
+        lastReg = rb->getIntAttribute ("last", -1);
+        regDirty = rb->getBoolAttribute ("dirty");
+        regsChanged();
+    }
     if (auto* pl = xml->getChildByName ("PLAYLIST"))
     {
         playlistPaths.clear();

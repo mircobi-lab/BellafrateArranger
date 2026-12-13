@@ -59,6 +59,13 @@ private:
     juce::ComboBox modeBox, chordChBox, rightBox, lowerBox;
     std::unique_ptr<APVTS::ComboBoxAttachment> modeA, chordChA, rightA, lowerA;
     juce::TextButton soundFontButton { "SOUNDFONT" };
+    // registrazioni
+    juce::TextButton regStore { "MEMORIZZA" }, regBankButton, regPrev { "<" }, regNext { ">" }, padButton { "PAD" };
+    juce::OwnedArray<juce::TextButton> regButtons;
+    juce::Rectangle<int> regArea;
+    void refreshRegs();
+    void showRegBankMenu();
+    void showPadMenu();
     // base MIDI / karaoke
     juce::ComboBox songBox, songBankBox, songDestBox;
     juce::TextButton songLoad { "CARICA" }, songFolder { "CARTELLA" }, songPlay { "PLAY / STOP" }, songPause { "PAUSA" },

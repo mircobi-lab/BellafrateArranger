@@ -23,6 +23,8 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Mixer con volume e mute per parte, MIDI Learn su tutti i comandi (clic destro), PANIC.
 - Voci dello stile cercate nel SoundFont in tutti i modi in cui i banchi vengono numerati: LSB (XG), MSB (GS), MSB*128+LSB (banchi a 14 bit, tipici delle conversioni Tyros), 128 per le batterie. In PARTI ogni parte mostra la voce chiesta (MSB/LSB/PC), il preset che suona e un LED: verde ESATTO, ambra PROBABILE, rosso SOSTITUITO. REPORT SUONI scrive tutto, con l'elenco dei preset di ogni banco, in `Documenti/MBStudio91/BellafrateArranger/Report-suoni.txt`.
 - Playlist: PREC, SUCC, PLAYLIST (aggiungi, togli, sposta, apri e salva in .m3u). Con AUTO alla fine di una base parte la successiva, senza AUTO resta pronta. Play/stop, successiva e precedente si assegnano a pulsanti o pedali con il MIDI Learn.
+- Registrazioni: 8 per banco, ognuna con stile, variante, tempo, trasposizione, split, impostazioni degli accordi, suoni, volumi, canali e uscite delle parti. MEMORIZZA e poi un numero salva; il numero da solo richiama. I banchi sono file `.bfareg` in `Documenti/MBStudio91/BellafrateArranger/Registrazioni`, sfogliabili con `<` e `>`. Numeri e banchi si assegnano a pedali o pulsanti con il MIDI Learn.
+- PAD: Launchpad Mini (prima serie) o Push 2 come pannello. Riga in alto della griglia: registrazioni 1-8; seconda riga: A, B, C, D, FILL, BREAK, TAP, SYNC START; terza: INTRO 1-3 e FINALI 1-3; riga in basso: base PREC, PLAY, PAUSA, SUCC e STOP. Colonna a destra: MEMORIZZA, START/STOP, PANIC (in basso). Tasti sopra: banco registrazioni giù/su, trasposizione giù/su, tempo giù/su. La Launchpad usa il protocollo della Launchpad S, il Push 2 la modalità User; nessuno dei due è stato ancora provato sull'hardware.
 - Basi audio WAV, MP3, AIFF, FLAC e OGG (anche M4A sul Mac) nella stessa playlist dei MIDI: VELOCITÀ e TRANSPOSE cambiano tempo e tonalità separatamente, con [Rubber Band](https://github.com/breakfastquay/rubberband) 4.0.0 (GPL 2 o successive). Senza cambi la base esce com'è. Il file si decodifica in un thread a parte, portato alla frequenza della scheda audio; in memoria restano solo la base scelta, quella che suona e la prossima della playlist. Il display mostra tempo trascorso e totale, velocità e tonalità.
 - Basi MIDI (.mid) e karaoke (.kar): PLAY / STOP, PAUSA, VELOCITÀ dal 50 al 150%, VOLUME BASE, TRANSPOSE comune con l'arranger, banco SoundFont e uscita (interno, MIDI o tutte e due) scelti a parte. Durante la base il display mostra titolo, battuta, tempo e testo: la parte già cantata si accende in ambra, sotto c'è la riga che segue.
 
@@ -52,10 +54,11 @@ In PARTI metti su MIDI solo le parti che vuoi suonare con i tuoi strumenti: le a
 
 1. Motore arranger, stili di fabbrica, lettura degli stili Yamaha, uscita MIDI. **Fatta.**
 2. Suoni interni veri: FluidSynth con GeneralUser GS, suoni di destra e sinistra, uscita e suono parte per parte. **Fatta.**
-3. Pannello completo: registrazioni, Launchpad Mini e Push 2.
+3. Pannello completo: registrazioni, Launchpad Mini e Push 2. **Fatto** (controller da provare sull'hardware; il display del Push 2 per ora resta spento).
 4. Player di basi: MIDI, karaoke (.kar) con testi, audio con tempo e tonalità, playlist **fatto**.
 5. Esportazione degli stili in .sty per le tastiere Yamaha (prima SFF1, poi SFF2) e costruzione di uno stile da clip separate.
 6. Integrazione con MBStudio91 Stage.
+7. SoundFont personalizzato: le voci scelte dai SoundFont caricati salvate in un nuovo .sf2, poi in .sfz.
 
 ## Compilare da sé (non serve)
 

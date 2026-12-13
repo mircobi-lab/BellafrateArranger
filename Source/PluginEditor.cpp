@@ -447,6 +447,52 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     mbstudio::midi::tag (songLevel, "songvol");
     refreshSongs();
 
+    // registrazioni: MEMORIZZA e poi un numero salva, il numero da solo richiama
+    addAndMakeVisible (regStore);
+    regStore.setClickingTogglesState (true);
+    regStore.getProperties().set ("led", true);
+    regStore.getProperties().set ("ledColour", "ffff3b30");
+    regStore.setTooltip ("Acceso: il prossimo numero premuto memorizza lo stato attuale");
+    for (int i = 0; i < BellafrateProcessor::numRegs; ++i)
+    {
+        auto* b = regButtons.add (new juce::TextButton (juce::String (i + 1)));
+        b->getProperties().set ("led", true);
+        b->getProperties().set ("ledColour", ledGreen);
+        b->onClick = [this, i]
+        {
+            if (regStore.getToggleState())
+            {
+                proc.storeRegistration (i);
+                regStore.setToggleState (false, juce::dontSendNotification);
+                message = "MEMORIZZATA LA REGISTRAZIONE " + juce::String (i + 1);
+            }
+            else if (proc.registration (i).used)
+            {
+                proc.recallRegistration (i);
+                message = "REGISTRAZIONE " + juce::String (i + 1) + ": " + ui::upper (proc.registration (i).name);
+            }
+            else message = "REGISTRAZIONE " + juce::String (i + 1) + " VUOTA: PREMI MEMORIZZA E POI IL NUMERO";
+            messageTicks = 120;
+            refreshRegs();
+            repaint();
+        };
+        mbstudio::midi::tag (*b, "reg" + juce::String (i + 1));
+        addAndMakeVisible (b);
+    }
+    for (auto* b : { &regBankButton, &regPrev, &regNext, &padButton }) addAndMakeVisible (*b);
+    regPrev.onClick = [this] { proc.stepRegBank (-1); refreshRegs(); };
+    regNext.onClick = [this] { proc.stepRegBank (1); refreshRegs(); };
+    mbstudio::midi::tag (regPrev, "regbankdown");
+    mbstudio::midi::tag (regNext, "regbankup");
+    regPrev.setTooltip ("Banco di registrazioni precedente (file nella cartella Registrazioni)");
+    regNext.setTooltip ("Banco di registrazioni successivo");
+    regBankButton.onClick = [this] { showRegBankMenu(); };
+    padButton.getProperties().set ("led", true);
+    padButton.setTooltip ("Launchpad Mini o Push 2 come pannello: registrazioni, varianti, intro, finali e basi");
+    padButton.onClick = [this] { showPadMenu(); };
+    proc.onRegistrationsChanged = [this] { refreshRegs(); };
+    refreshRegs();
+
     keyboard.setAvailableRange (24, 96);
     keyboard.setOctaveForMiddleC (4);
     keyboard.setScrollButtonWidth (22);
@@ -462,7 +508,7 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
     startTimerHz (30);
 }
 
-BellafrateEditor::~BellafrateEditor() { setLookAndFeel (nullptr); }
+BellafrateEditor::~BellafrateEditor() { proc.onRegistrationsChanged = nullptr; setLookAndFeel (nullptr); }
 
 void BellafrateEditor::refreshStyles()
 {
@@ -478,6 +524,75 @@ void BellafrateEditor::refreshStyles()
     }
     styleBox.setSelectedId (proc.currentStyle() + 1, juce::dontSendNotification);
     lastStyleCount = proc.numStyles();
+}
+
+void BellafrateEditor::refreshRegs()
+{
+    for (int i = 0; i < regButtons.size(); ++i)
+    {
+        auto* b = regButtons[i];
+        const auto& r = proc.registration (i);
+        b->setToggleState (i == proc.lastRegistration(), juce::dontSendNotification);
+        b->setColour (juce::TextButton::textColourOffId, r.used ? C::print : C::printDim.withAlpha (0.55f));
+        b->setTooltip (r.used ? ui::upper (r.name) + (r.mainVar >= 0 ? juce::String (" ") + juce::String::charToString ((juce::juce_wchar) ('A' + r.mainVar)) : juce::String())
+                              : juce::String ("Vuota"));
+    }
+    regBankButton.setButtonText (ui::upper (proc.regBankName()) + (proc.regBankModified() ? " *" : ""));
+}
+
+void BellafrateEditor::showRegBankMenu()
+{
+    juce::PopupMenu m;
+    const auto files = proc.regBankFiles();
+    for (int i = 0; i < files.size(); ++i)
+        m.addItem (1 + i, ui::upper (files[i].getFileNameWithoutExtension()), true, files[i] == proc.regBankFile());
+    if (files.isEmpty()) m.addItem (-1, "NESSUN BANCO SALVATO", false);
+    m.addSeparator();
+    m.addItem (900, "NUOVO BANCO");
+    m.addItem (901, "SALVA BANCO", proc.regBankFile().existsAsFile());
+    m.addItem (902, "SALVA CON NOME...");
+    if (proc.lastRegistration() >= 0)
+        m.addItem (903, "CANCELLA LA REGISTRAZIONE " + juce::String (proc.lastRegistration() + 1));
+    m.addItem (904, "APRI LA CARTELLA");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&regBankButton), [this, files] (int r)
+    {
+        if (r >= 1 && r <= files.size()) proc.loadRegBank (files[r - 1]);
+        else if (r == 900) proc.newRegBank();
+        else if (r == 901) proc.saveRegBank (proc.regBankFile());
+        else if (r == 902)
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Salva il banco di registrazioni", userRegFolder().getChildFile ("Banco.bfareg"), "*.bfareg");
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      auto f = fc.getResult();
+                                      if (f == juce::File()) return;
+                                      proc.saveRegBank (f.withFileExtension ("bfareg"));
+                                      refreshRegs();
+                                  });
+        }
+        else if (r == 903) proc.clearRegistration (proc.lastRegistration());
+        else if (r == 904) userRegFolder().revealToUser();
+        refreshRegs();
+    });
+}
+
+void BellafrateEditor::showPadMenu()
+{
+    juce::PopupMenu m;
+    const auto k = proc.surface().kind();
+    m.addItem (1, "NESSUNA", true, k == ControlSurface::None);
+    m.addItem (2, "LAUNCHPAD MINI (PRIMA SERIE)", true, k == ControlSurface::LaunchpadMini);
+    m.addItem (3, juce::String::fromUTF8 ("PUSH 2 (MODALITÀ USER)"), true, k == ControlSurface::Push2);
+    if (k != ControlSurface::None)
+    {
+        m.addSeparator();
+        m.addItem (-1, proc.surface().connected() ? "COLLEGATA: " + ui::upper (proc.surface().portName()) : juce::String ("NON TROVATA: LA CERCO OGNI 2 SECONDI"), false);
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&padButton), [this] (int r)
+    {
+        if (r >= 1 && r <= 3) proc.surface().setKind ((ControlSurface::Kind) (r - 1));
+    });
 }
 
 void BellafrateEditor::refreshSongs()
@@ -573,6 +688,11 @@ void BellafrateEditor::timerCallback()
         else if (a->sec == -4) lit = playing && (s.beat.load() <= 1 || ! flash);
         a->b.getProperties().set ("ledColour", col);
         a->b.setToggleState (lit, juce::dontSendNotification);
+    }
+    {
+        const auto& pd = proc.surface();
+        padButton.getProperties().set ("ledColour", pd.connected() ? ledGreen : ledAmber);
+        padButton.setToggleState (pd.kind() != ControlSurface::None && (pd.connected() || flash), juce::dontSendNotification);
     }
     songPlay.setToggleState (s.songPlaying.load() && (! s.songPaused.load()), juce::dontSendNotification);
     songPause.setToggleState (s.songPaused.load() && flash, juce::dontSendNotification);
@@ -757,6 +877,7 @@ void BellafrateEditor::paint (juce::Graphics& g)
 
     chip (arrArea, "ARRANGER");
     chip (setArea, "ACCORDI");
+    chip (regArea, "REGISTRAZIONI");
     ui::paintPrinted (g, modeBox.getBounds().toFloat().translated (0, -20).withHeight (18), "RICONOSCIMENTO", 14.f, juce::Justification::centredLeft, C::printDim);
     ui::paintPrinted (g, chordChBox.getBounds().toFloat().translated (0, -20).withHeight (18), "ACCORDI DA", 14.f, juce::Justification::centredLeft, C::printDim);
     chip (soundArea, "SUONI");
@@ -873,6 +994,15 @@ void BellafrateEditor::resized()
         chordChBox.setBounds (s.removeFromLeft (128).withHeight (30)); s.removeFromLeft (14);
         const int w[] = { 0, 0, 100, 150, 140, 104 };
         for (int i = 2; i < 6; ++i) { toggles[i]->b.setBounds (s.removeFromLeft (w[i]).withHeight (30)); s.removeFromLeft (6); }
+        regArea = setArea.withTrimmedTop (92);
+        auto g = regArea.withTrimmedTop (24).withHeight (30);
+        regStore.setBounds (g.removeFromLeft (110)); g.removeFromLeft (6);
+        for (auto* b : regButtons) { b->setBounds (g.removeFromLeft (42)); g.removeFromLeft (4); }
+        g.removeFromLeft (6);
+        regPrev.setBounds (g.removeFromLeft (34)); g.removeFromLeft (4);
+        regBankButton.setBounds (g.removeFromLeft (156)); g.removeFromLeft (4);
+        regNext.setBounds (g.removeFromLeft (34)); g.removeFromLeft (8);
+        padButton.setBounds (g);
     }
     row.removeFromLeft (18);
     soundArea = row;

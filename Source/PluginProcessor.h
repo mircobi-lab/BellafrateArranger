@@ -7,6 +7,7 @@
 #include "GmSynth.h"
 #include "Song.h"
 #include "AudioPlayer.h"
+#include "ControlSurface.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -29,6 +30,17 @@ struct SongEntry
     std::shared_ptr<AudioClip> clip;       // base audio decodificata (si libera quando non serve più)
 };
 
+// Registrazione: fotografia di stile, variante, tempo, suoni, volumi e impostazioni degli accordi
+struct Registration
+{
+    bool used = false;
+    juce::String name;
+    juce::String styleSource, styleName;
+    int mainVar = -1;                       // 0-3 = A-D
+    juce::NamedValueSet values;             // id del parametro -> valore reale
+};
+juce::File userRegFolder();
+
 // estensioni delle basi
 juce::String songWildcard();
 bool isAudioSong (const juce::File&);
@@ -47,7 +59,7 @@ class BellafrateProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     BellafrateProcessor();
-    ~BellafrateProcessor() override { stopTimer(); }
+    ~BellafrateProcessor() override { stopTimer(); pad.reset(); }
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -95,6 +107,24 @@ public:
     bool songLoading() const noexcept { return loadingIndex >= 0; }
     void rescanSongs();
     void sendSongCommand (bfa::SongCmd c) { sendCommand ((bfa::Cmd) (int) c); }
+
+    // registrazioni (thread dei messaggi): 8 per banco, i banchi sono file .bfareg
+    static constexpr int numRegs = 8;
+    const bfa::Registration& registration (int i) const { return regs[(size_t) i]; }
+    void storeRegistration (int i);
+    void recallRegistration (int i);
+    void clearRegistration (int i);
+    int lastRegistration() const noexcept { return lastReg; }
+    juce::String regBankName() const { return regBank.existsAsFile() ? regBank.getFileNameWithoutExtension() : juce::String ("NUOVO BANCO"); }
+    juce::File regBankFile() const { return regBank; }
+    juce::Array<juce::File> regBankFiles() const;
+    bool saveRegBank (const juce::File&);
+    bool loadRegBank (const juce::File&);
+    void newRegBank();
+    void stepRegBank (int delta);
+    bool regBankModified() const noexcept { return regDirty; }
+    std::function<void()> onRegistrationsChanged;
+    ControlSurface& surface() { return *pad; }
 
     // corrispondenza tra la voce chiesta dallo stile e il preset che suona (thread dei messaggi)
     struct VoiceInfo
@@ -184,6 +214,17 @@ private:
     std::atomic<const bfa::Song*> wantedSong { nullptr };
     std::array<int, 16> songVol {}, songSent {};
     int lastSongBank = -1;
+    std::array<bfa::Registration, numRegs> regs;
+    std::unique_ptr<ControlSurface> pad;
+    juce::File regBank;
+    int lastReg = -1;
+    bool regDirty = false;
+    juce::StringArray regParamIds;
+    std::atomic<int> regRequest { -1 }, regBankRequest { 0 };
+    std::array<bool, numRegs + 2> lastRegTrig {};
+    juce::XmlElement regBankToXml() const;
+    void regBankFromXml (const juce::XmlElement&);
+    void regsChanged() { if (onRegistrationsChanged) onRegistrationsChanged(); }
     juce::StringArray playlistPaths;
     int playPos = -1, seenEnds = 0;
     std::atomic<int> stepRequest { 0 };           // dai comandi MIDI SUCC / PREC (thread audio)
@@ -219,7 +260,7 @@ private:
                           *chordMode = nullptr, *memory = nullptr, *bassInv = nullptr, *lower = nullptr, *autoFill = nullptr,
                           *internal = nullptr, *midiOut = nullptr, *master = nullptr, *rightVoice = nullptr, *lowerVoice = nullptr,
                           *songSpeed = nullptr, *songBank = nullptr, *songDest = nullptr, *songLevel = nullptr,
-                          *autoNext = nullptr, *songTrig[3] {};
+                          *autoNext = nullptr, *songTrig[3] {}, *regTrig[numRegs + 2] {};
         std::array<std::atomic<float>*, bfa::NumOutParts> vol {}, ch {}, dest {}, bank {};
         std::array<std::atomic<float>*, bfa::NumParts> voice {};
         std::array<std::atomic<float>*, bfa::NumParts> mute {};
