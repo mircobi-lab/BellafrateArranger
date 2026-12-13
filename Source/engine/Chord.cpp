@@ -164,6 +164,13 @@ Chord recognise (const bool* held, ChordMode mode)
     return c;   // non riconosciuto: chi chiama tiene l'accordo precedente
 }
 
+int yamahaCode (const Chord& c)
+{
+    if (! c.valid) return 34;
+    static const int code[NumChordTypes] = { 0, 8, 19, 2, 10, 1, 9, 17, 18, 11, 7, 32, 33, 20, 4, 12, 15, 22, 13, 5 };
+    return code[c.type];
+}
+
 int transformNote (int src, const PartRule& r, const Chord& c, bool bassInversion)
 {
     if (r.drum || ! c.valid) return src;
@@ -182,6 +189,7 @@ int transformNote (int src, const PartRule& r, const Chord& c, bool bassInversio
         {
             if (r.ntt == Ntt::MelodicMinor) { T[5] = 9; T[6] = 11; }
             if (r.ntt == Ntt::HarmonicMinor) { T[5] = 8; T[6] = 11; }
+            if (r.ntt == Ntt::NaturalMinor) { T[5] = 8; T[6] = 10; }
         }
         int d = -1;
         for (int k = 0; k < 7; ++k) if (S[k] == i) d = k;

@@ -194,10 +194,11 @@ int main (int argc, char** argv)
         for (int s = 0; s < NumSecs; ++s)
             if (st.has (s))
             {
-                int n = 0;
-                for (auto& p : st.secs[(size_t) s].parts) n += (int) p.notes.size();
-                const auto& r = st.secs[(size_t) s].rules[Bass];
-                std::printf ("  %-12s %5.1f quarti  %4d note  basso NTR %d NTT %d limiti %d-%d\n", secName (s), st.secs[(size_t) s].length, n, (int) r.ntr, (int) r.ntt, r.lo, r.hi);
+                const auto& sec = st.secs[(size_t) s];
+                std::printf ("  %-12s %5.1f quarti  %4d note  canali:", secName (s), sec.length, sec.notes());
+                for (auto& src : sec.sources)
+                    std::printf (" %d>%s%s", src.channel + 1, partName (src.part), src.chordMask != ~0ull && ((src.chordMask >> 8) & 1) && ! (src.chordMask & 1) ? "(min)" : "");
+                std::printf ("\n");
             }
         for (auto& w : st.warnings) std::printf ("  avviso: %s\n", w.c_str());
         Sink sink;

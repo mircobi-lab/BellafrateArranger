@@ -132,7 +132,7 @@ PartRule defaultRule (int part, int sec)
 // Tabelle dei canali del CASM: per ogni gruppo di sezioni (CSEG) quale parte suona ogni canale sorgente
 // e con quali regole. La parte viene dal canale di destinazione (byte 9): uno stile può scrivere
 // il basso sul canale 5 e dichiararlo come canale 11, come fa One Man Band.
-struct CasmEntry { int src; int part; PartRule rule; };
+struct CasmEntry { int src; int part; Source source; };
 struct CasmSeg { std::vector<int> secs; std::vector<CasmEntry> entries; };
 
 std::vector<CasmSeg> parseCasm (const uint8_t* d, size_t n, size_t at)
@@ -175,28 +175,46 @@ std::vector<CasmSeg> parseCasm (const uint8_t* d, size_t n, size_t at)
                 if (part < 0) part = partFromChannel (src);
                 if (part >= 0)
                 {
-                    PartRule rule;
-                    rule.srcRoot = b[18] % 12;
-                    rule.srcType = b[19];
-                    // Ctab: NTR, NTT, high key, limiti, RTR ai byte 20-25.
-                    // Ctb2 (SFF2): i byte 20-21 sono le soglie delle tre fasce; si usa la fascia centrale (byte 28-33). Da verificare.
-                    const uint8_t* g = sff2 ? b + 28 : b + 20;
-                    rule.ntr = (Ntr) std::min<int> (g[0], 3);
-                    const int ntt = g[1];
-                    if (sff2)
+                    Source so;
+                    so.part = part;
+                    so.channel = src;
+                    so.rootMask = (uint16_t) ((b[11] << 8 | b[12]) & 0xfff);
+                    so.chordMask = 0;
+                    for (int k = 0; k < 5; ++k) so.chordMask = so.chordMask << 8 | b[13 + k];
+                    // Ctab (SFF1): una fascia sola ai byte 20-25. Ctb2 (SFF2): soglie ai byte 20-21, poi tre fasce di 6 byte
+                    const int zones = sff2 ? 3 : 1;
+                    if (sff2) { so.lowT = b[20] & 127; so.highT = b[21] & 127; }
+                    for (int z = 0; z < 3; ++z)
                     {
-                        const bool bass = (ntt & 0x80) != 0;
-                        const int t = ntt & 0x7f;
-                        rule.ntt = bass ? Ntt::Bass : t == 0 ? Ntt::Bypass : t == 2 ? Ntt::Chord : Ntt::Melody;
+                        const uint8_t* g = sff2 ? b + 22 + 6 * std::min (z, zones - 1) : b + 20;
+                        PartRule rule;
+                        rule.srcRoot = b[18] % 12;
+                        rule.srcType = b[19];
+                        rule.ntr = (Ntr) std::min<int> (g[0], 3);
+                        const int ntt = g[1];
+                        if (sff2)
+                        {
+                            const bool bass = (ntt & 0x80) != 0;
+                            const int t = ntt & 0x7f;
+                            if (rule.ntr == Ntr::Guitar) rule.ntt = Ntt::Chord;     // con NTR Guitar l'NTT è il modo chitarra
+                            else if (t == 0) rule.ntt = Ntt::Bypass;
+                            else if (bass) rule.ntt = Ntt::Bass;
+                            else if (t == 2) rule.ntt = Ntt::Chord;
+                            else if (t == 3 || t == 4) rule.ntt = Ntt::MelodicMinor;
+                            else if (t == 5 || t == 6) rule.ntt = Ntt::HarmonicMinor;
+                            else if (t == 7 || t == 8) rule.ntt = Ntt::NaturalMinor;
+                            else rule.ntt = Ntt::Melody;                             // melody, dorian
+                        }
+                        else rule.ntt = (Ntt) std::min (ntt, 5);
+                        rule.highKey = g[2] % 12;
+                        rule.lo = g[3] & 127;
+                        rule.hi = g[4] & 127;
+                        rule.rtr = (Rtr) std::min<int> (g[5], 5);
+                        // la batteria principale non si traspone mai; le altre parti solo se la tabella lo chiede
+                        rule.drum = part == Drum || (rule.ntt == Ntt::Bypass && rule.ntr == Ntr::RootFixed);
+                        so.zone[z] = rule;
                     }
-                    else rule.ntt = (Ntt) std::min (ntt, 5);
-                    rule.highKey = g[2] % 12;
-                    rule.lo = g[3] & 127;
-                    rule.hi = g[4] & 127;
-                    rule.rtr = (Rtr) std::min<int> (g[5], 5);
-                    // la batteria principale non si traspone mai; le percussioni solo se la tabella lo chiede
-                    rule.drum = part == Drum || (rule.ntt == Ntt::Bypass && rule.ntr == Ntr::RootFixed);
-                    seg.entries.push_back ({ src, part, rule });
+                    seg.entries.push_back ({ src, part, so });
                 }
             }
             r.p = body + len;
@@ -320,6 +338,16 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
     }
 
     const double bpb = st.beatsPerBar();
+
+    // tabelle dei canali del CASM (stili Yamaha)
+    std::vector<CasmSeg> casmSegs;
+    if (casm != std::string::npos) casmSegs = parseCasm (d, n, casm);
+    bool haveCasm = false;
+    int globalMap[16];
+    std::fill (std::begin (globalMap), std::end (globalMap), -1);
+    for (auto& seg : casmSegs)
+        for (auto& e : seg.entries) { haveCasm = true; if (globalMap[e.src] < 0) globalMap[e.src] = e.part; }
+
     for (auto& sp : spans)
     {
         auto& sec = st.secs[(size_t) sp.sec];
@@ -329,96 +357,120 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
         const double bars = len / bpb;
         if (std::abs (bars - std::round (bars)) < 0.05) len = std::max (1.0, std::round (bars)) * bpb;
         sec.length = std::max (len, bpb * 0.25);
-        for (int p = 0; p < NumParts; ++p) sec.rules[(size_t) p] = defaultRule (p, sp.sec);
+        // canali sorgente: dal CASM, nell'ordine della tabella
+        for (auto& seg : casmSegs)
+            if (std::find (seg.secs.begin(), seg.secs.end(), sp.sec) != seg.secs.end())
+                for (auto& e : seg.entries)
+                {
+                    bool dup = false;
+                    for (auto& src : sec.sources) dup = dup || src.channel == e.src;
+                    if (! dup) sec.sources.push_back (e.source);
+                }
     }
 
-    // note e controlli
-    // canale -> parte: dal CASM se c'è (sezione per sezione), altrimenti dal nome della traccia o dal canale
-    std::vector<CasmSeg> casmSegs;
-    if (casm != std::string::npos) casmSegs = parseCasm (d, n, casm);
-    int globalMap[16];
-    std::array<std::array<int, 16>, NumSecs> secMap;
-    std::fill (std::begin (globalMap), std::end (globalMap), -1);
-    for (auto& m : secMap) m.fill (-1);
-    bool haveMap = false;
-    for (auto& seg : casmSegs)
-        for (auto& e : seg.entries)
-        {
-            haveMap = true;
-            if (globalMap[e.src] < 0) globalMap[e.src] = e.part;
-            for (int sc : seg.secs) secMap[(size_t) sc][(size_t) e.src] = e.part;
-        }
     auto spanOf = [&] (uint32_t tick) -> const Span*
     {
         for (auto& sp : spans) if (tick >= sp.from && tick < sp.to) return &sp;
         return nullptr;
     };
-    auto partOf = [&] (const RawEv& e)
+    // parte di un evento fuori dalle sezioni (impostazione iniziale)
+    auto setupPart = [&] (const RawEv& e)
     {
         const int ch = e.status & 15;
-        if (haveMap)
-        {
-            const Span* sp = spanOf (e.tick);
-            if (sp != nullptr && secMap[(size_t) sp->sec][(size_t) ch] >= 0) return secMap[(size_t) sp->sec][(size_t) ch];
-            return globalMap[ch];
-        }
+        if (haveCasm) return globalMap[ch];
         auto it = trackNames.find (e.track);
         if (it != trackNames.end()) { const int p = partFromTrackName (it->second); if (p >= 0) return p; }
         return partFromChannel (ch);
     };
+    // canale sorgente di un evento dentro una sezione: con il CASM per canale, altrimenti una sorgente per parte
+    auto sourceOf = [&] (const RawEv& e, const Span& sp) -> Source*
+    {
+        auto& sec = st.secs[(size_t) sp.sec];
+        const int ch = e.status & 15;
+        if (haveCasm)
+        {
+            for (auto& src : sec.sources) if (src.channel == ch) return &src;
+            return nullptr;
+        }
+        const int part = setupPart (e);
+        if (part < 0) return nullptr;
+        for (auto& src : sec.sources) if (src.part == part) return &src;
+        Source src;
+        src.part = part;
+        const PartRule r = defaultRule (part, sp.sec);
+        src.zone[0] = src.zone[1] = src.zone[2] = r;
+        sec.sources.push_back (src);
+        return &sec.sources.back();
+    };
 
     std::stable_sort (evs.begin(), evs.end(), [] (const RawEv& a, const RawEv& b) { return a.tick < b.tick; });
-    std::map<int, std::vector<std::pair<uint32_t, uint8_t>>> open;    // (part<<8 | pitch) -> note aperte
+    struct Open { uint32_t tick; uint8_t vel; const Span* sp; Source* src; };
+    std::map<int, std::vector<Open>> open;     // (canale<<8 | nota) -> note aperte
     int unknown = 0;
+    // prima tutte le sorgenti (la creazione può spostare il vettore), poi le note
     for (auto& e : evs)
     {
         const int hi = e.status & 0xf0;
-        const int part = partOf (e);
-        if (part < 0) { if (hi == 0x90 && e.d2) ++unknown; continue; }
+        if (((hi == 0x90 && e.d2 > 0) || hi == 0xb0 || hi == 0xc0 || hi == 0xe0) && e.tick >= firstSection)
+            if (const Span* sp = spanOf (e.tick)) sourceOf (e, *sp);
+    }
+    for (auto& e : evs)
+    {
+        const int hi = e.status & 0xf0;
         const bool on = hi == 0x90 && e.d2 > 0;
         const bool off = hi == 0x80 || (hi == 0x90 && e.d2 == 0);
-        const int key = part << 8 | e.d1;
-        if (on) { open[key].push_back ({ e.tick, e.d2 }); continue; }
+        const int key = (e.status & 15) << 8 | e.d1;
+        if (on)
+        {
+            const Span* sp = spanOf (e.tick);
+            Source* src = sp != nullptr ? sourceOf (e, *sp) : nullptr;
+            if (src == nullptr) { ++unknown; continue; }
+            open[key].push_back ({ e.tick, e.d2, sp, src });
+            continue;
+        }
         if (off)
         {
-            auto& v = open[key];
-            if (v.empty()) continue;
-            const auto [start, vel] = v.front();
-            v.erase (v.begin());
-            if (const Span* sp = spanOf (start))
-            {
-                auto& sec = st.secs[(size_t) sp->sec];
-                if (sec.parts[(size_t) part].notes.size() > 20000) continue;
-                const double b = (start - sp->from) / ppq;
-                const double l = std::max (1.0 / ppq, std::min ((double) (e.tick - start), (double) (sp->to - start)) / ppq);
-                if (b < sec.length) sec.parts[(size_t) part].notes.push_back ({ b, l, e.d1, vel });
-            }
+            auto it = open.find (key);
+            if (it == open.end() || it->second.empty()) continue;
+            const Open o = it->second.front();
+            it->second.erase (it->second.begin());
+            auto& sec = st.secs[(size_t) o.sp->sec];
+            if (o.src->track.notes.size() > 20000) continue;
+            const double bt = (o.tick - o.sp->from) / ppq;
+            const double l = std::max (1.0 / ppq, std::min ((double) (e.tick - o.tick), (double) (o.sp->to - o.tick)) / ppq);
+            if (bt < sec.length) o.src->track.notes.push_back ({ bt, l, e.d1, o.vel });
             continue;
         }
         if (hi == 0xb0 || hi == 0xc0 || hi == 0xe0)
         {
             const Ctrl c { 0, (uint8_t) hi, e.d1, e.d2 };
-            if (e.tick < firstSection) st.setup[(size_t) part].push_back (c);
+            if (e.tick < firstSection)
+            {
+                const int part = setupPart (e);
+                if (part >= 0) st.setup[(size_t) part].push_back (c);
+            }
             else if (const Span* sp = spanOf (e.tick))
             {
-                auto cc = c;
-                cc.beat = (e.tick - sp->from) / ppq;
-                auto& sec = st.secs[(size_t) sp->sec];
-                if (cc.beat < sec.length && sec.parts[(size_t) part].ctrls.size() < 4000) sec.parts[(size_t) part].ctrls.push_back (cc);
+                if (Source* src = sourceOf (e, *sp))
+                {
+                    auto cc = c;
+                    cc.beat = (e.tick - sp->from) / ppq;
+                    if (cc.beat < st.secs[(size_t) sp->sec].length && src->track.ctrls.size() < 4000) src->track.ctrls.push_back (cc);
+                }
             }
         }
     }
     if (unknown > 0) st.warnings.push_back (std::to_string (unknown) + " note su canali non usati dall'arranger sono state ignorate");
 
     for (auto& sec : st.secs)
-        for (auto& tr : sec.parts)
-            std::stable_sort (tr.notes.begin(), tr.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
-
-    int tables = 0;
-    for (auto& seg : casmSegs)
-        for (auto& e : seg.entries)
-            for (int sc : seg.secs) { st.secs[(size_t) sc].rules[(size_t) e.part] = e.rule; ++tables; }
-    if (casm != std::string::npos && tables == 0) st.warnings.push_back ("CASM senza tabelle dei canali: uso le regole predefinite");
+    {
+        for (auto& src : sec.sources)
+            std::stable_sort (src.track.notes.begin(), src.track.notes.end(), [] (const Note& a, const Note& b) { return a.beat < b.beat; });
+        // via i canali senza note né controlli
+        sec.sources.erase (std::remove_if (sec.sources.begin(), sec.sources.end(),
+                                           [] (const Source& x) { return x.track.notes.empty() && x.track.ctrls.empty(); }), sec.sources.end());
+    }
+    if (casm != std::string::npos && ! haveCasm) st.warnings.push_back ("CASM senza tabelle dei canali: uso le regole predefinite");
 
     // fill, break ed ending finiscono con l'ultima battuta che suona: niente battute mute in coda
     for (int sc = 0; sc < NumSecs; ++sc)
@@ -426,7 +478,7 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
         auto& sec = st.secs[(size_t) sc];
         if (! sec.present || ! (isFill (sc) || sc == Break || isEnding (sc))) continue;
         double last = 0;
-        for (auto& tr : sec.parts) for (auto& nt : tr.notes) last = std::max (last, nt.beat + (isEnding (sc) ? nt.len : 0.0));
+        for (auto& src : sec.sources) for (auto& nt : src.track.notes) last = std::max (last, nt.beat + (isEnding (sc) ? nt.len : 0.0));
         const double bars = std::max (1.0, std::ceil (last / bpb - 1e-6));
         if (bars * bpb < sec.length - 1e-6)
         {

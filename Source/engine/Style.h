@@ -32,7 +32,7 @@ inline bool isEnding (int s) { return s >= Ending1 && s <= Ending3; }
 
 // Regole di trasposizione, con gli stessi valori del CASM Yamaha (Ctab)
 enum class Ntr : uint8_t { RootTrans = 0, RootFixed = 1, Guitar = 2, Bypass = 3 };
-enum class Ntt : uint8_t { Bypass = 0, Melody = 1, Chord = 2, Bass = 3, MelodicMinor = 4, HarmonicMinor = 5 };
+enum class Ntt : uint8_t { Bypass = 0, Melody = 1, Chord = 2, Bass = 3, MelodicMinor = 4, HarmonicMinor = 5, NaturalMinor = 6 };
 enum class Rtr : uint8_t { Stop = 0, PitchShift = 1, PitchShiftRoot = 2, Retrigger = 3, RetriggerRoot = 4, NoteGenerator = 5 };
 
 struct PartRule
@@ -56,12 +56,33 @@ struct Track
     std::vector<Ctrl> ctrls;
 };
 
+// Un canale sorgente dello stile: suona su una parte, solo con certi accordi, con regole che possono
+// cambiare in tre fasce di note (come la tabella Ctb2 degli stili SFF2).
+struct Source
+{
+    int part = 0;
+    int channel = -1;                 // canale MIDI sorgente (0-15); -1 nel formato MBStudio91
+    PartRule zone[3];                 // fasce basse, medie, alte
+    int lowT = 0, highT = 127;        // soglie delle fasce (note sorgente)
+    uint64_t chordMask = ~0ull;       // bit k acceso = suona con l'accordo Yamaha di codice k (34 = nessun accordo)
+    uint16_t rootMask = 0xfff;        // bit k acceso = suona con la fondamentale k (0 = DO). Da verificare sugli stili veri
+    Track track;
+
+    const PartRule& ruleFor (int pitch) const noexcept
+    {
+        if (lowT > 0 && pitch <= lowT) return zone[0];
+        if (pitch > highT) return zone[2];
+        return zone[1];
+    }
+    bool isDrum() const noexcept { return zone[1].drum; }
+};
+
 struct Section
 {
     bool present = false;
-    double length = 0;          // in quarti
-    std::array<Track, NumParts> parts;
-    std::array<PartRule, NumParts> rules;
+    double length = 0;                // in quarti
+    std::vector<Source> sources;
+    int notes() const { int n = 0; for (auto& s : sources) n += (int) s.track.notes.size(); return n; }
 };
 
 struct Style

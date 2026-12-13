@@ -84,7 +84,17 @@ Campi letti dalla tabella `Ctab` (SFF1, 27 byte):
 | 23-24 | limite basso e alto delle note |
 | 25 | RTR (comportamento al cambio di accordo) |
 
-Per la tabella `Ctb2` (SFF2, 47 byte) si usano la fondamentale e il tipo dell'accordo sorgente e la fascia centrale delle tre (byte 28-33). **Da verificare** con stili veri del Tyros 4-5 e del Genos.
+Byte 11-12 e 13-17, comuni alle due tabelle: note mute (12 bit, uno per fondamentale) e chord mute (35 bit, uno per tipo di accordo Yamaha, il 34 è "nessun accordo").
+Un bit acceso vuol dire che il canale suona. Così uno stile può avere un disegno per gli accordi maggiori e uno per i minori:
+nello stile DetroitPop2 l'Intro B ha i canali 3-8 scritti in DO minore e accesi solo sugli accordi minori, e i canali 11-16 per gli altri.
+
+Tabella `Ctb2` (SFF2, 47 byte): stessi primi 20 byte, poi due soglie (byte 20-21) che dividono le note del canale in tre fasce,
+basse, medie e alte, ognuna con NTR, NTT, high key, limiti e RTR (byte 22-27, 28-33, 34-39).
+Esempio: una traccia di voce ha le note fino al MI3 con una regola e quelle sopra con un'altra; una chitarra non traspone le note oltre il SI6 (rumori).
+Nel SFF2 l'NTT ha il bit 7 per il basso; i valori 3-4 sono melodic minor, 5-6 harmonic minor, 7-8 natural minor, con NTR Guitar indica il modo chitarra.
+Lette e provate su due stili SFF2 veri; l'ordine dei bit del note mute è **da verificare** (negli stili provati sono tutti accesi).
+
+Più canali sorgente possono suonare la stessa parte (per esempio "Organ rt" sul canale 6 e "Organ" sul 14, tutti e due sul pad), ognuno con le sue regole.
 
 La parte di ogni canale viene dal canale di destinazione, sezione per sezione, non dal canale sorgente.
 Gli stili fatti con One Man Band, per esempio, scrivono il basso sul canale 5 e le chitarre sui canali 3 e 4, e lo dichiarano nella tabella.
@@ -94,7 +104,7 @@ Fill, Break ed Ending finiscono con l'ultima battuta che contiene note: le battu
 
 Nota sui file Yamaha: la lunghezza dichiarata della traccia MIDI a volte supera l'inizio del CASM. Non è un file rovinato: il lettore si ferma al CASM.
 
-Non ancora gestito: note mute e chord mute (parti che tacciono su certi accordi), la regola Guitar (trattata come Root Fixed), OTS e i suoni MegaVoice.
+Non ancora gestito: la regola Guitar (trattata come Root Fixed), OTS e i suoni MegaVoice.
 I suoni Yamaha arrivano come cambi di programma GM/XG: con un SoundFont GM suonano con il timbro GM più vicino, non uguali alla tastiera.
 
 ## Fonti

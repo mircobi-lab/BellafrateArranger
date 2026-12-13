@@ -71,7 +71,7 @@ public:
     double tempoFromTap() const noexcept { return tapBpm; }
 
 private:
-    struct Active { int part; int out; int src; uint8_t vel; double offAt; bool on; };
+    struct Active { int part; int out; int src; uint8_t vel; double offAt; const Source* from; };
     static constexpr int maxActive = 512;
 
     const Style* st = nullptr;
@@ -94,7 +94,7 @@ private:
     double lastTapMs = -1, tapBpm = 0, msClock = 0;
 
     int sampleAt (double beat) const noexcept;
-    void noteOn (int part, int out, int src, uint8_t vel, double offAt, int sample, EventSink&) noexcept;
+    void noteOn (int part, int out, int src, uint8_t vel, double offAt, const Source*, int sample, EventSink&) noexcept;
     void noteOff (int idx, int sample, EventSink&) noexcept;
     void allOff (int sample, EventSink&, bool drumsToo) noexcept;
     void startSection (int sec, double pos, int sample, EventSink&) noexcept;
@@ -107,7 +107,6 @@ private:
     void requestMain (int var, int sample, EventSink&) noexcept;
     void startFill (int sec, int returnVar, int sample, EventSink&) noexcept;
     int fallbackMain (int var) const noexcept;
-    bool partSounds (int part) const noexcept;
-    const PartRule& rule (int part) const noexcept;
+    bool sourcePlays (const Source&) const noexcept;
 };
 }

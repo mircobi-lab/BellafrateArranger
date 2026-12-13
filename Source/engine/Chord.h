@@ -35,6 +35,9 @@ const char* noteName (int pitchClass);              // DO, DO#, RE, MIb ...
 // Restituisce -1 se la nota va tolta.
 int transformNote (int srcPitch, const PartRule&, const Chord&, bool bassInversion);
 
+// Codice Yamaha del tipo di accordo (0-33), 34 se non c'è accordo: serve per il chord mute degli stili
+int yamahaCode (const Chord&);
+
 // Nota fondamentale dell'accordo vicina a srcPitch (per i retrigger "to root")
 int rootNear (int srcPitch, const PartRule&, const Chord&);
 }

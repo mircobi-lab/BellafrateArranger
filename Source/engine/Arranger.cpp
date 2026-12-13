@@ -33,16 +33,13 @@ void Arranger::setStyle (const Style* s)
     }
 }
 
-const PartRule& Arranger::rule (int part) const noexcept
+bool Arranger::sourcePlays (const Source& src) const noexcept
 {
-    if (st != nullptr && cur >= 0) return st->secs[(size_t) cur].rules[(size_t) part];
-    return fallbackRule;
-}
-
-bool Arranger::partSounds (int part) const noexcept
-{
-    if (set.mute[(size_t) part]) return false;
-    return rule (part).drum || chord.valid;
+    if (set.mute[(size_t) src.part]) return false;
+    if (! src.isDrum() && ! chord.valid) return false;
+    if (! ((src.chordMask >> yamahaCode (chord)) & 1)) return false;           // chord mute
+    if (chord.valid && ! ((src.rootMask >> chord.root) & 1)) return false;    // note mute
+    return true;
 }
 
 int Arranger::fallbackMain (int var) const noexcept
@@ -64,13 +61,13 @@ int Arranger::sampleAt (double beat) const noexcept
     return std::clamp ((int) std::floor (s + 1e-6), blockFrom, std::max (blockFrom, blockTo - 1));
 }
 
-void Arranger::noteOn (int part, int out, int src, uint8_t vel, double offAt, int sample, EventSink& sink) noexcept
+void Arranger::noteOn (int part, int out, int src, uint8_t vel, double offAt, const Source* from, int sample, EventSink& sink) noexcept
 {
     if (out < 0 || out > 127) return;
     for (int i = nAct - 1; i >= 0; --i)
         if (act[(size_t) i].part == part && act[(size_t) i].out == out) noteOff (i, sample, sink);
     if (nAct >= maxActive) return;
-    act[(size_t) nAct++] = { part, out, src, vel, offAt, true };
+    act[(size_t) nAct++] = { part, out, src, vel, offAt, from };
     sink.add ({ sample, part, { 0x90, (uint8_t) out, std::max<uint8_t> (1, vel) }, 3 });
 }
 
@@ -207,23 +204,25 @@ void Arranger::command (Cmd c, int sample, EventSink& sink) noexcept
 
 void Arranger::chordChanged (int sample, EventSink& sink) noexcept
 {
-    struct Re { int part, out, src; uint8_t vel; double offAt; };
+    struct Re { int part, out, src; uint8_t vel; double offAt; const Source* from; };
     Re re[maxActive];
     int nRe = 0;
     for (int i = nAct - 1; i >= 0; --i)
     {
         const auto a = act[(size_t) i];
-        const auto& r = rule (a.part);
-        if (r.drum) continue;
-        if (! chord.valid || r.rtr == Rtr::Stop || a.offAt - absBeat < 0.05) { if (! chord.valid || r.rtr == Rtr::Stop) noteOff (i, sample, sink); continue; }
+        if (a.from == nullptr || a.from->isDrum()) continue;
+        const auto& r = a.from->ruleFor (a.src);
+        // il canale non suona con il nuovo accordo, o la regola dice di fermare la nota
+        if (! sourcePlays (*a.from) || r.rtr == Rtr::Stop) { noteOff (i, sample, sink); continue; }
+        if (a.offAt - absBeat < 0.05) continue;
         const bool toRoot = r.rtr == Rtr::PitchShiftRoot || r.rtr == Rtr::RetriggerRoot;
         const int np = toRoot ? rootNear (a.src, r, chord) : transformNote (a.src, r, chord, set.bassInversion);
         if (np == a.out) continue;
         noteOff (i, sample, sink);
-        if (! set.mute[(size_t) a.part]) re[nRe++] = { a.part, np, a.src, a.vel, a.offAt };
+        re[nRe++] = { a.part, np, a.src, a.vel, a.offAt, a.from };
     }
     for (int k = 0; k < nRe; ++k)
-        noteOn (re[k].part, re[k].out, re[k].src, re[k].vel, re[k].offAt, sample, sink);
+        noteOn (re[k].part, re[k].out, re[k].src, re[k].vel, re[k].offAt, re[k].from, sample, sink);
 }
 
 void Arranger::midiIn (const uint8_t* b, int size, int sample, EventSink& sink) noexcept
@@ -313,20 +312,19 @@ void Arranger::emitWindow (double a, double b, EventSink& sink) noexcept
         if (act[(size_t) i].offAt < absEnd - eps) noteOff (i, sampleAt (act[(size_t) i].offAt), sink);
 
     const auto& sec = st->secs[(size_t) cur];
-    for (int p = 0; p < NumParts; ++p)
+    for (const auto& src : sec.sources)
     {
-        const auto& tr = sec.parts[(size_t) p];
-        const auto& r = sec.rules[(size_t) p];
+        const auto& tr = src.track;
         for (auto& c : tr.ctrls)
             if (c.beat >= a - eps && c.beat < b - eps)
-                sink.add ({ sampleAt (absBeat + c.beat - a), p, { c.status, c.d1, c.d2 }, (uint8_t) (c.status == 0xc0 ? 2 : 3) });
-        if (! partSounds (p)) continue;
+                sink.add ({ sampleAt (absBeat + c.beat - a), src.part, { c.status, c.d1, c.d2 }, (uint8_t) (c.status == 0xc0 ? 2 : 3) });
+        if (! sourcePlays (src)) continue;
         auto it = std::lower_bound (tr.notes.begin(), tr.notes.end(), a - eps, [] (const Note& n, double v) { return n.beat < v; });
         for (; it != tr.notes.end() && it->beat < b - eps; ++it)
         {
-            const int out = transformNote (it->pitch, r, chord, set.bassInversion);
+            const int out = transformNote (it->pitch, src.ruleFor (it->pitch), chord, set.bassInversion);
             const double at = absBeat + (it->beat - a);
-            noteOn (p, out, it->pitch, it->vel, at + it->len, sampleAt (at), sink);
+            noteOn (src.part, out, it->pitch, it->vel, at + it->len, &src, sampleAt (at), sink);
         }
     }
 }
