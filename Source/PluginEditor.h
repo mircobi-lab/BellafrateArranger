@@ -52,7 +52,7 @@ private:
     mbstudio::ui::HardwareLookAndFeel lnf;
 
     juce::ComboBox styleBox;
-    juce::TextButton loadButton { "CARICA" }, folderButton { "CARTELLA" }, channelsButton { "PARTI" }, panicButton { "PANIC" }, tapButton { "TAP" };
+    juce::TextButton loadButton { "CARICA" }, folderButton { "CARTELLA" }, channelsButton { "PARTI" }, panicButton { "PANIC" }, tapButton { "TAP" }, exportButton { "ESPORTA" };
     juce::OwnedArray<ArrButton> arrButtons;
     juce::OwnedArray<Knob> knobs;
     juce::OwnedArray<Toggle> toggles;

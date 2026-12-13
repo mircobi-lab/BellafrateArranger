@@ -473,6 +473,19 @@ void BellafrateProcessor::selectSong (int index)
     wantedSong.store (e.song.get());
 }
 
+juce::String BellafrateProcessor::exportStyle (const juce::File& f, StyleFormat fmt)
+{
+    if (current < 0 || current >= (int) library.size() || library[(size_t) current].style == nullptr) return "nessuno stile scelto";
+    std::vector<uint8_t> bytes;
+    std::string err;
+    if (! writeStyle (*library[(size_t) current].style, fmt, bytes, err)) return juce::String (err);
+    // si rilegge subito: se il nostro lettore non lo capisce, non lo capirà nessuno
+    Style check;
+    if (! loadStyle (bytes.data(), bytes.size(), "verifica", check, err)) return "file scritto male: " + juce::String (err);
+    if (! f.replaceWithData (bytes.data(), bytes.size())) return "non riesco a scrivere il file";
+    return {};
+}
+
 void BellafrateProcessor::storeRegistration (int i)
 {
     if (i < 0 || i >= numRegs) return;

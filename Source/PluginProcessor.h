@@ -8,6 +8,7 @@
 #include "Song.h"
 #include "AudioPlayer.h"
 #include "ControlSurface.h"
+#include "StyleWriter.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -87,6 +88,8 @@ public:
     int numStyles() const { return (int) library.size(); }
     const bfa::StyleEntry& styleEntry (int i) const { return library[(size_t) i]; }
     int currentStyle() const { return current; }
+    juce::String styleEntryName (int i) const { return i >= 0 && i < (int) library.size() ? library[(size_t) i].name : juce::String(); }
+    juce::String exportStyle (const juce::File&, bfa::StyleFormat);   // vuota se riuscita
     void selectStyle (int index);
     juce::String addStyleFile (const juce::File&);          // vuoto se è andata bene, altrimenti il motivo
     void rescanUserFolder();

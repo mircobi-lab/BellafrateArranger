@@ -6,6 +6,7 @@
 #include "TestSounds.h"
 #include "Song.h"
 #include "AudioPlayer.h"
+#include "StyleWriter.h"
 #if BFA_WITH_GM
 #include "GmSynth.h"
 #endif
@@ -338,6 +339,73 @@ int main (int argc, char** argv)
         return 0;
     }
 #endif
+    if (argc >= 4 && std::strcmp (argv[1], "export") == 0)
+    {
+        // export <stile> <out.sty> [sff1|sff2]: scrive, rilegge e confronta sezione per sezione
+        Style a;
+        if (! loadFile (argv[2], a)) return 1;
+        const bool two = argc >= 5 && std::strcmp (argv[4], "sff2") == 0;
+        std::vector<uint8_t> bytes;
+        std::string err;
+        if (! writeStyle (a, two ? StyleFormat::Sff2 : StyleFormat::Sff1, bytes, err)) { std::printf ("export: %s\n", err.c_str()); return 1; }
+        { std::ofstream o (argv[3], std::ios::binary); o.write ((const char*) bytes.data(), (std::streamsize) bytes.size()); }
+        Style b;
+        if (! loadStyle (bytes.data(), bytes.size(), a.name, b, err)) { std::printf ("riletto: %s\n", err.c_str()); return 1; }
+        int secsOk = 0, secsTot = 0, notesA = 0, notesB = 0;
+        // SFF2 a tre fasce scritto in SFF1: resta solo la fascia di mezzo
+        const bool oneZone = ! two && a.format == "SFF2";
+        auto sig = [oneZone] (const Section& s, int part, bool rules)
+        {
+            // impronta: note (tempo al 1/480 di quarto, altezza, velocity) e regole delle sorgenti della parte
+            long long h = 0;
+            int n = 0;
+            for (auto& so : s.sources)
+            {
+                if (so.part != part) continue;
+                for (auto& x : so.track.notes) { h += (long long) std::llround (x.beat * 480) * 131 + x.pitch * 7 + x.vel; ++n; }
+                if (rules)
+                    for (int z = oneZone ? 1 : 0; z < (oneZone ? 2 : 3); ++z)
+                    {
+                        const auto& r = so.zone[z];
+                        h += ((int) r.ntr * 11 + (int) r.ntt * 13 + r.lo * 17 + r.hi * 19 + (int) r.rtr * 23 + r.highKey * 29 + (int) r.drum * 31) * (z + 1);
+                    }
+                if (rules) h += (long long) (so.chordMask & ((1ull << 34) - 1)) % 1000003 + so.rootMask;
+            }
+            return std::make_pair (n, h);
+        };
+        for (int s = 0; s < NumSecs; ++s)
+        {
+            const auto& x = a.secs[(size_t) s];
+            const auto& y = b.secs[(size_t) s];
+            if (! x.present) continue;
+            ++secsTot;
+            bool ok = y.present && std::abs (x.length - y.length) < 1e-6;
+            for (int p = 0; p < NumParts; ++p)
+            {
+                const auto ha = sig (x, p, false), hb = sig (y, p, false);
+                notesA += ha.first; notesB += hb.first;
+                if (ha != hb) { ok = false; std::printf ("  %s %s: note %d/%d diverse\n", secName (s), partName (p), ha.first, hb.first); }
+                if (a.format != "MBSTUDIO91" && sig (x, p, true) != sig (y, p, true)) { ok = false; std::printf ("  %s %s: regole diverse\n", secName (s), partName (p)); }
+            }
+            if (ok) ++secsOk;
+        }
+        int setupOk = 0, setupTot = 0;
+        for (int p = 0; p < NumParts; ++p)
+        {
+            bool plays = false;
+            for (auto& sc : a.secs) for (auto& so : sc.sources) plays = plays || (so.part == p && ! so.track.notes.empty());
+            if (! plays) continue;     // parte senza note: il suo setup non serve a niente
+            ++setupTot;
+            const bool same = a.setup[(size_t) p].size() == b.setup[(size_t) p].size();
+            setupOk += same;
+            if (! same) std::printf ("  setup %s: %zu controlli, riletti %zu\n", partName (p), a.setup[(size_t) p].size(), b.setup[(size_t) p].size());
+        }
+        if (oneZone) std::printf ("  nota: SFF1 ha una fascia sola, le tre fasce dello stile SFF2 diventano quella di mezzo\n");
+        std::printf ("%s -> %s (%s, %zu byte): sezioni uguali %d su %d, note %d/%d, setup uguale per %d parti su %d, tempo %.1f/%.1f\n",
+                     argv[2], argv[3], two ? "SFF2" : "SFF1", bytes.size(), secsOk, secsTot, notesA, notesB, setupOk, setupTot, a.tempo, b.tempo);
+        CHECK (secsOk == secsTot && notesA == notesB, "esportazione diversa dall'originale");
+        return failures ? 1 : 0;
+    }
     if (argc >= 4 && std::strcmp (argv[1], "audio") == 0)
     {
         // audio <in.wav> <out.wav> [velocità] [semitoni] [rate host]: base audio passata dal lettore

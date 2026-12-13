@@ -286,6 +286,34 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
         });
     };
     folderButton.onClick = [this] { proc.rescanUserFolder(); refreshStyles(); userStyleFolder().revealToUser(); };
+    addAndMakeVisible (exportButton);
+    exportButton.setTooltip ("Salva lo stile scelto come .sty Yamaha");
+    exportButton.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "SFF1, UNA FASCIA (CONSIGLIATO)");
+        m.addItem (2, "SFF2, TRE FASCE");
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton), [this] (int r)
+        {
+            if (r < 1) return;
+            const auto fmt = r == 2 ? StyleFormat::Sff2 : StyleFormat::Sff1;
+            const auto name = proc.currentStyle() >= 0 ? proc.styleEntryName (proc.currentStyle()) : juce::String ("Stile");
+            chooser = std::make_unique<juce::FileChooser> ("Esporta lo stile in .sty", userStyleFolder().getChildFile (juce::File::createLegalFileName (name) + ".sty"), "*.sty");
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [this, fmt] (const juce::FileChooser& fc)
+                                  {
+                                      auto f = fc.getResult();
+                                      if (f == juce::File()) return;
+                                      f = f.withFileExtension ("sty");
+                                      const auto err = proc.exportStyle (f, fmt);
+                                      message = err.isEmpty() ? juce::String ("STILE ESPORTATO: ") + ui::upper (f.getFileName()) : juce::String ("ESPORTAZIONE NON RIUSCITA: ") + ui::upper (err);
+                                      messageTicks = 150;
+                                      proc.rescanUserFolder();
+                                      refreshStyles();
+                                      repaint();
+                                  });
+        });
+    };
     channelsButton.onClick = [this] { showChannels(); };
     channelsButton.setTooltip ("Per ogni parte: suono interno, uscita MIDI o tutte e due, il suono (dallo stile o scelto) e il canale MIDI");
     panicButton.getProperties().set ("led", true);
@@ -946,9 +974,10 @@ void BellafrateEditor::resized()
         auto h = header;
         panicButton.setBounds (h.removeFromRight (88).withSizeKeepingCentre (88, 30)); h.removeFromRight (10);
         midiButtons.setBounds (h.removeFromRight (210).withSizeKeepingCentre (210, 30)); h.removeFromRight (16);
+        exportButton.setBounds (h.removeFromRight (92).withSizeKeepingCentre (92, 30)); h.removeFromRight (6);
         folderButton.setBounds (h.removeFromRight (100).withSizeKeepingCentre (100, 30)); h.removeFromRight (6);
         loadButton.setBounds (h.removeFromRight (90).withSizeKeepingCentre (90, 30)); h.removeFromRight (8);
-        styleBox.setBounds (h.removeFromRight (270).withSizeKeepingCentre (270, 30));
+        styleBox.setBounds (h.removeFromRight (224).withSizeKeepingCentre (224, 30));
         brandArea = h.withTrimmedRight (12);
     }
     r.removeFromTop (10);
