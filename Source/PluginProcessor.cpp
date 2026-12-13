@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <set>
 #include "PluginEditor.h"
 #include "BfaStyles.h"
 
@@ -629,7 +630,7 @@ BellafrateProcessor::VoiceInfo BellafrateProcessor::voiceInfo (int part) const
     VoiceInfo v;
     const auto* gm = gmActive.load();
     if (gm == nullptr || part < 0 || part >= NumOutParts) return v;
-    const bool drums = part == Drum || part == Perc;
+    const bool drums = part == Drum;     // le percussioni sono batteria solo se lo stile sceglie un banco batteria
     int msb = drums ? 127 : 0, lsb = 0, prog = -1;
     const int choice = part < NumParts ? juce::roundToInt (params.getRawParameterValue (partParam ("voice", part))->load()) : 0;
     if (part == Right || part == Lower)
@@ -639,7 +640,6 @@ BellafrateProcessor::VoiceInfo BellafrateProcessor::voiceInfo (int part) const
     else if (current >= 0 && current < (int) library.size() && library[(size_t) current].style != nullptr)
     {
         v.fromStyle = true;
-        msb = drums ? 127 : 0;
         for (auto& c : library[(size_t) current].style->setup[(size_t) part])
         {
             if (c.status == 0xb0 && c.d1 == 0) msb = c.d2;
@@ -657,6 +657,68 @@ BellafrateProcessor::VoiceInfo BellafrateProcessor::voiceInfo (int part) const
     v.rule = m.rule;
     v.slot = m.slot; v.sfBank = m.bank; v.sfProg = m.prog;
     return v;
+}
+
+int BellafrateProcessor::soundFontPicks (std::vector<Sf2Pick>& picks) const
+{
+    picks.clear();
+    const auto* gm = gmActive.load();
+    if (gm == nullptr) return 0;
+    std::set<std::pair<int, int>> seen;     // (bank, prog) nel nuovo file
+    auto pick = [&] (int slot, int msb, int lsb, int prog, bool drumPart)
+    {
+        if (prog < 0) return;
+        const bool drums = drumPart || GmSynth::isDrumBank (msb);
+        const auto m = gm->match (gm->hasBank (slot) ? slot : 0, drums && ! GmSynth::isDrumBank (msb) ? 127 : msb, lsb, prog, drums);
+        if (m.quality == GmSynth::None || m.slot < 0 || ! seen.insert ({ m.bank, m.prog }).second) return;
+        picks.push_back ({ soundFontFiles[(size_t) m.slot].getFullPathName().toStdString(), m.bank, m.prog });
+    };
+    auto valueOf = [] (const juce::NamedValueSet* vals, const juce::RangedAudioParameter* prm, const juce::String& id)
+    {
+        if (vals != nullptr && vals->contains (juce::Identifier (id))) return (float) (double) (*vals)[juce::Identifier (id)];
+        return prm != nullptr ? prm->convertFrom0to1 (prm->getValue()) : 0.f;
+    };
+    // uno "stato": lo stile e i valori dei parametri (quelli attuali, o quelli di una registrazione)
+    auto collect = [&] (const Style* st, const juce::NamedValueSet* vals)
+    {
+        auto get = [&] (const juce::String& id) { return juce::roundToInt (valueOf (vals, dynamic_cast<juce::RangedAudioParameter*> (params.getParameter (id)), id)); };
+        if (st != nullptr)
+            for (auto& v : collectVoices (*st))
+                if (get (partParam ("voice", v.part)) == 0) pick (get (partParam ("bank", v.part)), v.msb, v.lsb, v.prog, v.part == Drum);
+        for (int p = 0; p < NumParts; ++p)
+            if (const int c = get (partParam ("voice", p)); c > 0) pick (get (partParam ("bank", p)), p == Drum ? 127 : 0, 0, voiceProgram (p, c), p == Drum);
+        pick (get (partParam ("bank", Right)), 0, 0, get ("rightvoice"), false);
+        pick (get (partParam ("bank", Lower)), 0, 0, get ("lowervoice"), false);
+    };
+    collect (current >= 0 && current < (int) library.size() ? library[(size_t) current].style.get() : nullptr, nullptr);
+    for (auto& r : regs)
+    {
+        if (! r.used) continue;
+        const Style* st = nullptr;
+        for (auto& e : library) if (e.source == r.styleSource && e.name == r.styleName) st = e.style.get();
+        collect (st, &r.values);
+    }
+    pick (0, 0, 0, 0, false);       // riserve: pianoforte e kit standard
+    pick (0, 127, 0, 0, true);
+    return (int) picks.size();
+}
+
+void BellafrateProcessor::createSoundFont (const juce::File& out, std::function<void (juce::String)> done)
+{
+    std::vector<Sf2Pick> picks;
+    if (soundFontPicks (picks) == 0) { done ("nessuna voce da copiare: carica prima un SoundFont"); return; }
+    const auto name = out.getFileNameWithoutExtension().toStdString();
+    loader.addJob ([picks, out, name, done]
+    {
+        Sf2SubsetReport rep;
+        std::string err;
+        juce::String msg;
+        if (writeSf2Subset (picks, out.getFullPathName().toStdString(), name, rep, err))
+            msg << "CREATO " << out.getFileName() << ": " << rep.presets << " VOCI, " << juce::String (rep.megabytes, 1) << " MB"
+                << (rep.missing.empty() ? juce::String() : juce::String (", ") + juce::String ((int) rep.missing.size()) + " NON TROVATE");
+        else msg << "SOUNDFONT NON CREATO: " << juce::String (err);
+        juce::MessageManager::callAsync ([done, msg] { done (msg); });
+    });
 }
 
 juce::File BellafrateProcessor::writeSoundReport() const

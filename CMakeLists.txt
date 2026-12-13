@@ -22,7 +22,7 @@ add_library(bfa_engine STATIC
     Source/engine/StyleReader.cpp
     Source/engine/Arranger.cpp
     Source/engine/TestSounds.cpp
-    Source/engine/Song.cpp Source/engine/StyleWriter.cpp)
+    Source/engine/Song.cpp Source/engine/StyleWriter.cpp Source/engine/Sf2Subset.cpp)
 target_include_directories(bfa_engine PUBLIC Source/engine)
 
 include(FetchContent)

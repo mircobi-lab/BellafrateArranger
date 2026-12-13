@@ -103,4 +103,8 @@ struct Style
 // Legge un file MIDI (formato MBStudio91) o uno stile Yamaha .sty/.prs/.sst (SFF1 e SFF2).
 // Restituisce false con il motivo in "error".
 bool loadStyle (const uint8_t* data, size_t size, const std::string& name, Style& out, std::string& error);
+
+// tutte le voci che lo stile chiede: quelle iniziali e i cambi di programma dentro le sezioni
+struct StyleVoice { int part, msb, lsb, prog; bool operator== (const StyleVoice& o) const { return part == o.part && msb == o.msb && lsb == o.lsb && prog == o.prog; } };
+std::vector<StyleVoice> collectVoices (const Style&);
 }

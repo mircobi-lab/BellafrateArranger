@@ -109,6 +109,14 @@ int main (int argc, char** argv)
             pad.setKind (ControlSurface::None);
         }
     }
+    if (const char* sfOut = std::getenv ("BFA_SFTEST"))
+    {
+        std::vector<bfa::Sf2Pick> picks;
+        std::printf ("voci da copiare: %d\n", proc.soundFontPicks (picks));
+        bool finished = false;
+        proc.createSoundFont (juce::File (sfOut), [&] (juce::String m) { std::printf ("%s\n", m.toRawUTF8()); finished = true; });
+        for (int i = 0; i < 200 && ! finished; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+    }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
     if (std::getenv ("BFA_PANEL"))

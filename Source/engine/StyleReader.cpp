@@ -490,4 +490,40 @@ bool loadStyle (const uint8_t* d, size_t n, const std::string& name, Style& st, 
     if (st.firstMain() == NoSec) { error = "lo stile non ha nessuna sezione ARRANGER (Main A-D)"; return false; }
     return true;
 }
+
+std::vector<StyleVoice> collectVoices (const Style& st)
+{
+    std::vector<StyleVoice> out;
+    auto add = [&out] (StyleVoice v) { for (auto& o : out) if (o == v) return; out.push_back (v); };
+    int msb[NumParts], lsb[NumParts], prog[NumParts];
+    for (int p = 0; p < NumParts; ++p)
+    {
+        // come nel sintetizzatore: batteria la parte BATTERIA (canale 10) e chi sceglie un banco batteria;
+        // le percussioni possono suonare anche uno strumento melodico
+        msb[p] = p == Drum ? 127 : 0; lsb[p] = 0; prog[p] = -1;
+        for (auto& c : st.setup[(size_t) p])
+        {
+            if (c.status == 0xb0 && c.d1 == 0) msb[p] = c.d2;
+            if (c.status == 0xb0 && c.d1 == 32) lsb[p] = c.d2;
+            if (c.status == 0xc0) prog[p] = c.d1;
+        }
+        add ({ p, msb[p], lsb[p], std::max (0, prog[p]) });
+    }
+    // il banco scelto in una sezione resta valido anche dopo: per ogni parte tutte le combinazioni
+    // dei banchi e dei programmi che compaiono (sono poche)
+    std::vector<int> msbs[NumParts], lsbs[NumParts], progs[NumParts];
+    auto put = [] (std::vector<int>& v, int x) { if (std::find (v.begin(), v.end(), x) == v.end()) v.push_back (x); };
+    for (int p = 0; p < NumParts; ++p) { put (msbs[p], msb[p]); put (lsbs[p], lsb[p]); if (prog[p] >= 0) put (progs[p], prog[p]); }
+    for (auto& sec : st.secs)
+        for (auto& so : sec.sources)
+            for (auto& c : so.track.ctrls)
+            {
+                if (c.status == 0xb0 && c.d1 == 0) put (msbs[so.part], c.d2);
+                if (c.status == 0xb0 && c.d1 == 32) put (lsbs[so.part], c.d2);
+                if (c.status == 0xc0) put (progs[so.part], c.d1);
+            }
+    for (int p = 0; p < NumParts; ++p)
+        for (int m : msbs[p]) for (int l : lsbs[p]) for (int g : progs[p]) add ({ p, m, l, g });
+    return out;
+}
 }

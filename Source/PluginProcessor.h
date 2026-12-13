@@ -9,6 +9,7 @@
 #include "AudioPlayer.h"
 #include "ControlSurface.h"
 #include "StyleWriter.h"
+#include "Sf2Subset.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -139,7 +140,12 @@ public:
         int slot = 0, sfBank = 0, sfProg = 0;
     };
     VoiceInfo voiceInfo (int part) const;
-    juce::File writeSoundReport() const;  // testo con voci dello stile e preset dei SoundFont
+    juce::File writeSoundReport() const;
+    // nuovo .sf2 con le sole voci in uso: stile, registrazioni del banco, suoni scelti, destra e sinistra.
+    // Lavora in un thread a parte; done arriva nel thread dei messaggi con il testo da mostrare.
+    int soundFontPicks (std::vector<bfa::Sf2Pick>&) const;
+    juce::File soundFontFile (int bank) const { return bank >= 0 && bank < bfa::GmSynth::maxBanks ? soundFontFiles[(size_t) bank] : juce::File(); }
+    void createSoundFont (const juce::File&, std::function<void (juce::String)> done);  // testo con voci dello stile e preset dei SoundFont
 
     // playlist (thread dei messaggi): percorsi dei file, posizione del brano in corso
     const juce::StringArray& playlist() const noexcept { return playlistPaths; }

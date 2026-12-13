@@ -113,6 +113,10 @@ GmSynth::Match GmSynth::match (int slot, int msb, int lsb, int prog, bool drums)
         if (drums) { tryIt (s, 128, prog, Substitute, "KIT STESSO NUMERO"); tryIt (s, 128, 0, Substitute, "KIT STANDARD"); }
         else { tryIt (s, 0, prog, Substitute, "GM STESSO NUMERO"); tryIt (s, 0, 0, Substitute, "PRIMO SUONO"); }
     }
+    // SoundFont piccolo, senza nemmeno il banco 0: il primo preset che c'è, piuttosto che il silenzio
+    for (int s : { slot, 0 })
+        if (s >= 0 && s < maxBanks && sfId[s] >= 0 && ! list[(size_t) s].empty())
+            tryIt (s, list[(size_t) s].front().bank, list[(size_t) s].front().prog, Substitute, "PRIMO PRESET");
     return m;
 }
 

@@ -42,6 +42,30 @@ public:
             rows.push_back (r);
         }
         addAndMakeVisible (report);
+        addAndMakeVisible (makeSf);
+        makeSf.setTooltip ("Nuovo .sf2 con le sole voci in uso: stile, registrazioni del banco, suoni scelti, destra e sinistra. Solo per uso personale");
+        makeSf.onClick = [this]
+        {
+            std::vector<bfa::Sf2Pick> picks;
+            const int n = proc.soundFontPicks (picks);
+            chooser = std::make_unique<juce::FileChooser> ("Salva il SoundFont personale (" + juce::String (n) + " voci)",
+                                                           bfa::userStyleFolder().getParentDirectory().getChildFile ("Suoni").getChildFile ("Personale.sf2"), "*.sf2");
+            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                  [this] (const juce::FileChooser& fc)
+                                  {
+                                      auto f = fc.getResult();
+                                      if (f == juce::File()) return;
+                                      f = f.withFileExtension ("sf2");
+                                      for (int b = 0; b < bfa::GmSynth::maxBanks; ++b)
+                                          if (proc.soundFontFile (b) == f) { reportNote = juce::String::fromUTF8 ("SCEGLI UN ALTRO NOME: QUEL FILE È CARICATO IN UN BANCO"); repaint(); return; }
+                                      reportNote = "CREO IL SOUNDFONT...";
+                                      repaint();
+                                      proc.createSoundFont (f, [safe = juce::Component::SafePointer<PartsPanel> (this)] (juce::String m)
+                                      {
+                                          if (safe != nullptr) { safe->reportNote = ui::upper (m); safe->repaint(); }
+                                      });
+                                  });
+        };
         report.setTooltip ("Scrive in Documenti/MBStudio91/BellafrateArranger/Report-suoni.txt le voci dello stile e l'elenco dei preset dei SoundFont");
         report.onClick = [this]
         {
@@ -82,7 +106,7 @@ public:
                               v.quality == 2 ? C::print : C::printDim);
         }
         const float by = 58.f + NumOutParts * 32.f + 8.f;
-        ui::paintPrinted (g, { 180.f, by, 1000.f, 26.f },
+        ui::paintPrinted (g, { 180.f, by, (float) getWidth() - 380.f, 26.f },
                           reportNote.isNotEmpty() ? reportNote
                                                   : "VOCI ESATTE " + juce::String (counts[2]) + "   PROBABILI " + juce::String (counts[1]) + "   SOSTITUITE " + juce::String (counts[0])
                                                         + "   (ESATTO: IL SOUNDFONT HA QUELLA VOCE CON QUEL NUMERO)",
@@ -105,6 +129,7 @@ public:
             rows[i].channel->setBounds (716, y, 80, 26);
         }
         report.setBounds (12, 58 + NumOutParts * 32 + 8, 156, 26);
+        makeSf.setBounds (getWidth() - 12 - 176, 58 + NumOutParts * 32 + 8, 176, 26);
     }
 private:
     struct Row { juce::ComboBox* bank = nullptr; juce::ComboBox* dest = nullptr; juce::ComboBox* voice = nullptr; juce::ComboBox* channel = nullptr; const char* name = ""; };
@@ -112,8 +137,9 @@ private:
     juce::OwnedArray<juce::AudioProcessorValueTreeState::ComboBoxAttachment> att;
     std::vector<Row> rows;
     BellafrateProcessor& proc;
-    juce::TextButton report { "REPORT SUONI" };
+    juce::TextButton report { "REPORT SUONI" }, makeSf { "CREA SOUNDFONT" };
     juce::String reportNote;
+    std::unique_ptr<juce::FileChooser> chooser;
 };
 }
 

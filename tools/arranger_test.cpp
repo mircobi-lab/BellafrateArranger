@@ -7,6 +7,7 @@
 #include "Song.h"
 #include "AudioPlayer.h"
 #include "StyleWriter.h"
+#include "Sf2Subset.h"
 #if BFA_WITH_GM
 #include "GmSynth.h"
 #endif
@@ -293,6 +294,10 @@ int main (int argc, char** argv)
             while (e < sink.ev.size() && sink.ev[e].sample <= pos) { handle (sink.ev[e]); ++e; }
             if (e >= sink.ev.size() && pos < (int) L.size()) { render (L.data() + pos, R.data() + pos, (int) L.size() - pos); pos = (int) L.size(); }
         }
+#if BFA_WITH_GM
+        if (gm != nullptr && std::getenv ("BFA_SHOWVOICES"))
+            for (int p = 0; p < NumOutParts; ++p) { const auto m = gm->current (p); std::printf ("  parte %d: %d/%d %s q%d\n", p, m.bank, m.prog, m.name, (int) m.quality); }
+#endif
         float peak = 0;
         double sum = 0;
         for (size_t i = 0; i < L.size(); ++i) { peak = std::max ({ peak, std::abs (L[i]), std::abs (R[i]) }); sum += L[i] * L[i]; }
@@ -301,6 +306,31 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 #if BFA_WITH_GM
+    if (argc >= 5 && std::strcmp (argv[1], "subset") == 0)
+    {
+        // subset <stile> <sorgente.sf2> <nuovo.sf2>: SoundFont con le sole voci che lo stile usa
+        Style st;
+        if (! loadFile (argv[2], st)) return 1;
+        std::string err;
+        auto gm = GmSynth::create ({ argv[3] }, 44100, err);
+        if (gm == nullptr) { std::printf ("SoundFont: %s\n", err.c_str()); return 1; }
+        std::vector<Sf2Pick> picks;
+        for (auto& v : collectVoices (st))
+        {
+            const bool drums = v.part == Drum || GmSynth::isDrumBank (v.msb);
+            const auto m = gm->match (0, drums && ! GmSynth::isDrumBank (v.msb) ? 127 : v.msb, v.lsb, v.prog, drums);
+            if (m.quality != GmSynth::None) picks.push_back ({ argv[3], m.bank, m.prog });
+        }
+        // suoni di destra e sinistra predefiniti dell'arranger: pianoforte (0) e archi (48)
+        for (int prog : { 0, 48 }) { const auto m = gm->match (0, 0, 0, prog, false); if (m.quality != GmSynth::None) picks.push_back ({ argv[3], m.bank, m.prog }); }
+        Sf2SubsetReport rep;
+        if (! writeSf2Subset (picks, argv[4], "Prova " + st.name, rep, err)) { std::printf ("subset: %s\n", err.c_str()); return 1; }
+        std::vector<Sf2PresetInfo> list;
+        if (! listSf2Presets (argv[4], list, err)) { std::printf ("riletto: %s\n", err.c_str()); return 1; }
+        std::printf ("%s: %d preset, %d strumenti, %d campioni, %.2f MB, mancanti %zu\n", argv[4], rep.presets, rep.instruments, rep.samples, rep.megabytes, rep.missing.size());
+        for (auto& x : list) std::printf ("  %d/%d %s\n", x.bank, x.prog, x.name.c_str());
+        return 0;
+    }
     if (argc >= 4 && std::strcmp (argv[1], "voices") == 0)
     {
         // voce chiesta dallo stile, parte per parte, e preset scelto nel SoundFont
@@ -325,7 +355,7 @@ int main (int argc, char** argv)
                 if (c.status == 0xc0) prog = c.d1;
             }
             if (prog < 0) continue;
-            const bool drums = p == Drum || p == Perc || GmSynth::isDrumBank (msb);
+            const bool drums = p == Drum || GmSynth::isDrumBank (msb);
             for (int b = 0; b < (int) banks.size(); ++b)
             {
                 const auto m = gm->match (b, drums && ! GmSynth::isDrumBank (msb) ? 127 : std::max (0, msb), lsb, prog, drums);
