@@ -77,36 +77,73 @@ void ControlSurface::setKind (Kind k)
     else stopTimer();
 }
 
+void ControlSurface::log (const juce::String& line)
+{
+    // ~/Library/Logs/MBStudio91/BellafrateArranger-Pad.log (Mac): porte viste, porte aperte, modalità inviate
+    auto f = juce::FileLogger::getSystemLogFileFolder().getChildFile ("MBStudio91").getChildFile ("BellafrateArranger-Pad.log");
+    f.getParentDirectory().createDirectory();
+    if (f.getSize() > 512 * 1024) f.deleteFile();
+    f.appendText (juce::Time::getCurrentTime().toString (true, true, true, true) + "  " + line + "\n");
+}
+
+bool ControlSurface::isPort (const juce::String& n, bool input, bool userPort) const
+{
+    const auto s = n.toLowerCase();
+    if (want == LaunchpadMini)
+        return s.contains ("launchpad mini") && ! s.contains ("mk3") && ! s.contains ("lpmini");
+    if (! (s.contains ("push 2") || s.contains ("push2"))) return false;
+    if (! userPort) return true;
+    // porta User: sul Mac "Ableton Push 2 User Port" oppure "Ableton Push 2 Port 2", su Windows MIDIIN2 / MIDIOUT2
+    return s.contains ("user") || s.contains ("port 2") || s.contains (input ? "midiin2" : "midiout2");
+}
+
+void ControlSurface::sendPushMode (bool user)
+{
+    const juce::uint8 body[] = { 0x00, 0x21, 0x1D, 0x01, 0x01, 0x0A, (juce::uint8) (user ? 0x01 : 0x00) };
+    const auto msg = juce::MidiMessage::createSysExMessage (body, sizeof (body));
+    send (msg);
+    // il comando vale da tutte e due le porte: lo mandiamo anche dalla porta Live, se la porta User non lo prende
+    if (liveOut == nullptr && user)
+        for (auto& d : juce::MidiOutput::getAvailableDevices())
+            if (isPort (d.name, false, false) && ! isPort (d.name, false, true))
+                if ((liveOut = juce::MidiOutput::openDevice (d.identifier)) != nullptr) { log ("porta Live aperta per il comando: " + d.name); break; }
+    if (liveOut != nullptr) liveOut->sendMessageNow (msg);
+    log (juce::String::fromUTF8 ("modalità ") + (user ? "User" : "Live") + " mandata" + (liveOut != nullptr ? " (porta User e porta Live)" : ""));
+    if (! user) liveOut.reset();
+}
+
 void ControlSurface::open()
 {
     if (want == None) return;
-    auto match = [this] (const juce::String& n, bool input)
-    {
-        if (want == LaunchpadMini) return n.containsIgnoreCase ("Launchpad Mini") && ! n.containsIgnoreCase ("MK3") && ! n.containsIgnoreCase ("LPMini");
-        // Push 2: sul Mac "Ableton Push 2 User Port", su Windows MIDIIN2 / MIDIOUT2 (Ableton Push 2)
-        return n.containsIgnoreCase ("Push 2") && (n.containsIgnoreCase ("User") || n.containsIgnoreCase (input ? "MIDIIN2" : "MIDIOUT2"));
-    };
+    juce::StringArray seen;
     juce::MidiDeviceInfo inInfo, outInfo;
-    for (auto& d : juce::MidiInput::getAvailableDevices()) if (match (d.name, true)) { inInfo = d; break; }
-    for (auto& d : juce::MidiOutput::getAvailableDevices()) if (match (d.name, false)) { outInfo = d; break; }
-    if (inInfo.identifier.isEmpty() || outInfo.identifier.isEmpty()) return;
-    out = juce::MidiOutput::openDevice (outInfo.identifier);
-    in = juce::MidiInput::openDevice (inInfo.identifier, this);
-    if (in == nullptr || out == nullptr) { in.reset(); out.reset(); return; }
-    name = inInfo.name;
-    in->start();
-    sent.clear();
-    if (want == LaunchpadMini)
+    for (auto& d : juce::MidiInput::getAvailableDevices()) { seen.add ("in: " + d.name); if (inInfo.identifier.isEmpty() && isPort (d.name, true, true)) inInfo = d; }
+    for (auto& d : juce::MidiOutput::getAvailableDevices()) { seen.add ("out: " + d.name); if (outInfo.identifier.isEmpty() && isPort (d.name, false, true)) outInfo = d; }
+    const auto seenText = seen.joinIntoString (" | ");
+    if (seenText != lastSeen) { log ("porte MIDI: " + seenText); lastSeen = seenText; }
+    if (out == nullptr && outInfo.identifier.isNotEmpty())
     {
-        send (juce::MidiMessage::controllerEvent (1, 0, 0));   // spegne tutto
-        send (juce::MidiMessage::controllerEvent (1, 0, 1));   // griglia X-Y
+        out = juce::MidiOutput::openDevice (outInfo.identifier);
+        log (out != nullptr ? "uscita aperta: " + outInfo.name : "uscita NON aperta: " + outInfo.name);
+        if (out != nullptr)
+        {
+            name = outInfo.name;
+            sent.clear();
+            if (want == LaunchpadMini)
+            {
+                send (juce::MidiMessage::controllerEvent (1, 0, 0));   // spegne tutto
+                send (juce::MidiMessage::controllerEvent (1, 0, 1));   // griglia X-Y
+            }
+            else sendPushMode (true);
+        }
     }
-    else
+    if (in == nullptr && inInfo.identifier.isNotEmpty())
     {
-        const juce::uint8 user[] = { 0x00, 0x21, 0x1D, 0x01, 0x01, 0x0A, 0x01 };
-        send (juce::MidiMessage::createSysExMessage (user, sizeof (user)));
+        in = juce::MidiInput::openDevice (inInfo.identifier, this);
+        log (in != nullptr ? "ingresso aperto: " + inInfo.name : "ingresso NON aperto: " + inInfo.name);
+        if (in != nullptr) in->start();
     }
-    refreshLeds (true);
+    if (out != nullptr) refreshLeds (true);
 }
 
 void ControlSurface::close()
@@ -121,15 +158,13 @@ void ControlSurface::close()
             else send (juce::MidiMessage::noteOn (1, key, (juce::uint8) 0));
         }
         if (want == LaunchpadMini) send (juce::MidiMessage::controllerEvent (1, 0, 0));
-        else
-        {
-            const juce::uint8 live[] = { 0x00, 0x21, 0x1D, 0x01, 0x01, 0x0A, 0x00 };
-            send (juce::MidiMessage::createSysExMessage (live, sizeof (live)));
-        }
+        else sendPushMode (false);
+        log ("chiuso " + name);
     }
     if (in != nullptr) in->stop();
     in.reset();
     out.reset();
+    liveOut.reset();
     sent.clear();
     name.clear();
 }
@@ -230,7 +265,8 @@ void ControlSurface::act (Action a)
 
 void ControlSurface::timerCallback()
 {
-    if (want != None && ! connected() && ++scanTicks >= 30) { scanTicks = 0; open(); }   // ricollegato: ogni 2 secondi
+    if (want != None && (! connected() || ! inputOpen()) && ++scanTicks >= 30) { scanTicks = 0; open(); }   // ricollegato: ogni 2 secondi
+
     if (connected() || sendHook) refreshLeds (false);
 }
 

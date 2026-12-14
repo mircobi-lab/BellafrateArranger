@@ -903,10 +903,13 @@ void BellafrateEditor::showPadMenu()
     {
         m.addSeparator();
         m.addItem (-1, proc.surface().connected() ? "COLLEGATA: " + ui::upper (proc.surface().portName()) : juce::String ("NON TROVATA: LA CERCO OGNI 2 SECONDI"), false);
+        if (proc.surface().connected() && ! proc.surface().inputOpen()) m.addItem (-1, "TASTI NON ANCORA LETTI: CERCO LA PORTA DI INGRESSO", false);
+        m.addItem (4, "MOSTRA IL REGISTRO DELLE PORTE");
     }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&padButton), [this] (int r)
     {
         if (r >= 1 && r <= 3) proc.surface().setKind ((ControlSurface::Kind) (r - 1));
+        if (r == 4) juce::FileLogger::getSystemLogFileFolder().getChildFile ("MBStudio91").getChildFile ("BellafrateArranger-Pad.log").revealToUser();
     });
 }
 

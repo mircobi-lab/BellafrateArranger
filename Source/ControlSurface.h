@@ -17,7 +17,8 @@ public:
 
     void setKind (Kind);
     Kind kind() const noexcept { return want; }
-    bool connected() const noexcept { return out != nullptr && in != nullptr; }
+    bool connected() const noexcept { return out != nullptr; }            // luci e modalità: basta l'uscita
+    bool inputOpen() const noexcept { return in != nullptr; }             // tasti: serve anche l'ingresso
     juce::String portName() const { return name; }
 
     // prove senza hardware: un messaggio come se arrivasse dal controller, e cosa gli mandiamo
@@ -45,6 +46,11 @@ private:
     bool storeArmed = false;
     std::map<int, int> sent;     // chiave del LED -> colore inviato (si manda solo ciò che cambia)
     int scanTicks = 0;
+    std::unique_ptr<juce::MidiOutput> liveOut;   // porta Live del Push, solo per il comando di modalità
+    juce::String lastSeen;
+    void log (const juce::String&);
+    bool isPort (const juce::String& name, bool input, bool userPort) const;
+    void sendPushMode (bool user);
 
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void timerCallback() override;
