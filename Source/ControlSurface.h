@@ -72,7 +72,28 @@ private:
     void parseSysEx (const juce::MidiMessage&);
     void sendSysEx (const std::vector<uint8_t>& withF0F7);
     void updatePage();
+
+    // Push 2 usato per intero (come Consolle): pagine, rotativi, tasti, modificatori
+    int page = 0;                      // 0 ARRANGER 1 MIXER 2 SUONI 3 BASI 4 REGISTRAZIONI 5 STILI 6 ACCORDI 7 AIUTO
+    bool shift = false, select = false, deleteHeld = false, storeHeld = false, suspended = false;
+    int listOffset = 0;                // prima voce delle liste (stili, basi, banchi)
+    double encAccum[16] {};
+    juce::String flashText;
+    double flashUntil = 0;
+    int fullRefresh = 0;
+    void pushHandle (const juce::MidiMessage&);
+    void pushButton (int cc, bool down);
+    void pushPad (int row, int col);
+    void pushEncoder (int index, int delta);
+    void pushLeds (bool force);
+    void flash (const juce::String&);
+    void suspendPush();
+    void resumePush();
+    void writeStandardPalette();
+    void excludeFromHost();            // standalone: le porte del controller non devono suonare l'arranger
 public:
+    static constexpr int numPushPages = 8;
+    static const char* pushPageName (int i);
     juce::Image renderIntro (double t) const;     // pubbliche per le prove senza hardware
     juce::Image renderPage() const;
     bool introRunning() const noexcept { return intro; }

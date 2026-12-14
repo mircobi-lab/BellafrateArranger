@@ -31,6 +31,47 @@ Ogni aggiornamento viene compilato da GitHub: i file pronti sono nella pagina **
 - Basi audio WAV, MP3, AIFF, FLAC e OGG (anche M4A sul Mac) nella stessa playlist dei MIDI: VELOCITÀ e TRANSPOSE cambiano tempo e tonalità separatamente, con [Rubber Band](https://github.com/breakfastquay/rubberband) 4.0.0 (GPL 2 o successive). Senza cambi la base esce com'è. Il file si decodifica in un thread a parte, portato alla frequenza della scheda audio; in memoria restano solo la base scelta, quella che suona e la prossima della playlist. Il display mostra tempo trascorso e totale, velocità e tonalità.
 - Basi MIDI (.mid) e karaoke (.kar): PLAY / STOP, PAUSA, VELOCITÀ dal 50 al 150%, VOLUME BASE, TRANSPOSE comune con l'arranger, banco SoundFont e uscita (interno, MIDI o tutte e due) scelti a parte. Durante la base il display mostra titolo, battuta, tempo e testo: la parte già cantata si accende in ambra, sotto c'è la riga che segue.
 
+
+### Push 2: tutti i controlli
+
+Sul modello di MBStudio91 Consolle. Sempre uguali, in ogni pagina:
+
+| Controllo | Lavoro |
+|---|---|
+| Tasti sotto il display | A, B, C, D, FILL, BREAK, SYNC START, START/STOP |
+| Colonna a destra dei pad | registrazioni 1-8 (blu usata, verde l'ultima) |
+| Duplicate, poi una registrazione | la memorizza; Delete tenuto + registrazione: la cancella |
+| Page < / > | banco di registrazioni precedente / successivo |
+| Play, Record | start/stop, sync start |
+| Stop Clip | ferma arranger e base (Shift: PANIC) |
+| Tap Tempo, Metronome | tap, auto fill |
+| New, Undo | intro 1, intro 2 |
+| Double Loop, Quantize | finale 1, finale 2 |
+| Octave su / giù | tono +1 / -1 (Shift: un'ottava) |
+| Su / Giù | stile precedente / successivo (Shift: scorre le liste) |
+| Left / Right | base precedente / successiva; Add Device / Add Track: play e pausa della base |
+| Accent, Scale, Repeat, Layout | basso rivoltato, riconoscimento, memoria, sinistra suona |
+| Setup, Fixed Length, Automate, Convert | suoni interni, uscita MIDI, tempo lock, tempo DAW |
+| Mute, Solo | mute della batteria, mute del basso |
+| Rotativi Tempo, Swing, Master | tempo, tono, volume (Shift + Master: volume della base) |
+| Select o Shift + rotativo | va piano |
+| User | ridà il Push ad Ableton Live; premuto di nuovo lo riprende |
+
+Tasti sopra il display: le pagine (anche Note, Mix, Device, Clip, Session, Browse, Master). In ogni pagina il display scrive sotto ogni rotativo cosa fa e il valore; la riga in basso dei pad comanda la base (PREC, PLAY, PAUSA, SUCC, STOP).
+
+| Pagina | Pad | Rotativi (Shift) |
+|---|---|---|
+| ARRANGER | intro e finali, A-D fill break tap sync, otto interruttori, tono e tempo +/-, mute delle parti | tempo, tono, split, volume, volume e velocità della base, suoni destra e sinistra |
+| MIXER | mute, uscita (interno/MIDI/tutte e due), banco SoundFont 1-4 di ogni parte | volumi delle 8 parti (canale MIDI) |
+| SUONI | suono dello stile, famiglie General MIDI | suono di ogni parte (banco SoundFont) |
+| BASI | la playlist, 8 per riga; AUTO | velocità, volume, tono, banco, uscita |
+| REGISTRAZ. | le 8 registrazioni, poi i banchi salvati | tempo, tono, volume, split, destra, sinistra |
+| STILI | gli stili, 8 per riga | tempo, tono, volume, split |
+| ACCORDI | interruttori, riconoscimento, accordi da split o da un canale | split, accordi da, riconoscimento, memoria, basso rivoltato, sinistra suona, auto fill, tono |
+| AIUTO | | i comandi principali scritti sul display |
+
+Nello standalone le porte del Push e della Launchpad vengono tolte da sole da ingressi e uscita MIDI delle impostazioni audio/MIDI: altrimenti i pad suonerebbero come tastiera e le note dello stile accenderebbero i pad.
+
 ## Usarlo
 
 **Suoni.** I SoundFont grandi (anche 500 MB) vanno bene: FluidSynth li tiene in memoria, e ogni istanza del plugin li carica di nuovo. Non caricarli su GitHub: oltre al limite di 100 MB per file, i campioni dei banchi commerciali non si possono distribuire.

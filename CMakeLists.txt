@@ -141,7 +141,7 @@ mbstudio_ui_add(BellafrateArranger)
 file(GLOB BFA_STYLES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/styles/*.mid")
 juce_add_binary_data(BellafrateStyles NAMESPACE BfaStyles HEADER_NAME BfaStyles.h SOURCES ${BFA_STYLES})
 
-set(BFA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ControlSurface.cpp
+set(BFA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ControlSurface.cpp Source/PushPages.cpp
                 Source/push2/Push2Display.cpp Source/push2/Push2Protocol.cpp)
 target_sources(BellafrateArranger PRIVATE ${BFA_SOURCES})
 

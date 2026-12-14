@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "../Source/PluginProcessor.h"
+#include "../Source/push2/Push2Protocol.h"
 #include <functional>
 
 int main (int argc, char** argv)
@@ -134,6 +135,41 @@ int main (int argc, char** argv)
             o.setPosition (0); o.truncate();
             png.writeImageToStream (pad.renderPage(), o);
         }
+        // Push usato per intero: pagine, rotativi, tasti, User
+        auto ccm = [&] (int n, int v) { pad.inject (juce::MidiMessage::controllerEvent (1, n, v)); };
+        auto getP = [&] (const char* id) { return proc.params.getRawParameterValue (id)->load(); };
+        const float t0 = getP ("tempo");
+        ccm (71, 5); ccm (71, 5);                           // pagina ARRANGER, rotativo 1 = TEMPO
+        std::printf ("rotativo TEMPO +10 scatti: %.0f -> %.0f\n", t0, getP ("tempo"));
+        ccm (55, 127); ccm (55, 0);                         // Octave Up
+        std::printf ("Octave Up: tono %.0f\n", getP ("transpose"));
+        ccm (103, 127);                                    // pagina MIXER
+        const float v0 = getP ("vol_2");
+        ccm (73, 127 - 9);                                 // rotativo 3 (BASSO) -10 scatti
+        std::printf ("MIXER rotativo basso: %.3f -> %.3f\n", v0, getP ("vol_2"));
+        pad.inject (juce::MidiMessage::noteOn (1, push2::padNote (0, 2), (juce::uint8) 100));
+        std::printf ("MIXER pad mute basso: %.0f\n", getP ("mute_2"));
+        pad.inject (juce::MidiMessage::noteOn (1, push2::padNote (0, 2), (juce::uint8) 100));
+        ccm (88, 127); ccm (88, 0); ccm (41, 127); ccm (41, 0); // Duplicate + registrazione 3 (colonna, terza dall'alto)
+        std::printf ("Duplicate + colonna 3: registrazione 3 usata %d\n", (int) proc.registration (2).used);
+        ccm (118, 127); ccm (41, 127); ccm (41, 0); ccm (118, 0);
+        std::printf ("Delete + colonna 3: usata %d\n", (int) proc.registration (2).used);
+        ccm (63, 127);                                     // banco successivo
+        int leds = 0; pad.sendHook = [&] (const juce::MidiMessage&) { ++leds; };
+        for (int pg = 0; pg < 8; ++pg)
+        {
+            ccm (102 + pg, 127); ccm (102 + pg, 0);
+            if (pg == 2) ccm (49, 127);                    // SUONI con Shift: banchi SoundFont
+            juce::FileOutputStream o (juce::File (padDir).getChildFile ("pagina_" + juce::String (pg) + ".png"));
+            o.setPosition (0); o.truncate();
+            png.writeImageToStream (pad.renderPage(), o);
+            if (pg == 2) ccm (49, 0);
+        }
+        std::printf ("cambi di pagina: %d luci mandate\n", leds);
+        leds = 0; int sx = 0;
+        pad.sendHook = [&] (const juce::MidiMessage& m) { ++leds; sx += m.isSysEx(); };
+        ccm (59, 127);
+        std::printf ("User: ripreso da Live %d, messaggi %d, sysex %d\n", (int) ! pad.introRunning(), leds, sx);
         pad.sendHook = nullptr;
         pad.setKind (ControlSurface::None);
     }

@@ -1,5 +1,10 @@
 #include "ControlSurface.h"
 #include "PluginProcessor.h"
+#if defined (JucePlugin_Build_Standalone) && JucePlugin_Build_Standalone
+ #include <juce_audio_utils/juce_audio_utils.h>
+ #include <juce_audio_plugin_client/juce_audio_plugin_client.h>
+ #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 #include "push2/Push2Display.h"
 #include "push2/Push2Protocol.h"
 #include "MBStudioLookAndFeel.h"
@@ -152,6 +157,13 @@ void ControlSurface::open()
     for (auto& d : juce::MidiOutput::getAvailableDevices()) { seen.add ("out: " + d.name); if (outInfo.identifier.isEmpty() && isPort (d.name, false, true)) outInfo = d; }
     const auto seenText = seen.joinIntoString (" | ");
     if (seenText != lastSeen) { log ("porte MIDI: " + seenText); lastSeen = seenText; }
+    // prima l'ingresso: il Push risponde sulla porta da cui arriva la richiesta (tavolozza)
+    if (in == nullptr && inInfo.identifier.isNotEmpty())
+    {
+        in = juce::MidiInput::openDevice (inInfo.identifier, this);
+        log (in != nullptr ? "ingresso aperto: " + inInfo.name : "ingresso NON aperto: " + inInfo.name);
+        if (in != nullptr) in->start();
+    }
     if (out == nullptr && outInfo.identifier.isNotEmpty())
     {
         out = juce::MidiOutput::openDevice (outInfo.identifier);
@@ -178,13 +190,8 @@ void ControlSurface::open()
             if (juce::SystemStats::getEnvironmentVariable ("BFA_NO_PAD_INTRO", {}).isEmpty()) startIntro();
         }
     }
-    if (in == nullptr && inInfo.identifier.isNotEmpty())
-    {
-        in = juce::MidiInput::openDevice (inInfo.identifier, this);
-        log (in != nullptr ? "ingresso aperto: " + inInfo.name : "ingresso NON aperto: " + inInfo.name);
-        if (in != nullptr) in->start();
-    }
     if (out != nullptr && ! intro) refreshLeds (true);
+    excludeFromHost();
 }
 
 void ControlSurface::close()
@@ -207,6 +214,7 @@ void ControlSurface::close()
     out.reset();
     liveOut.reset();
     intro = false;
+    suspended = false;
     if (display != nullptr) display->setResetOnClose (true);
     display.reset();     // libera il display e azzera l'USB: il Push riparte da solo
     sent.clear();
@@ -222,7 +230,7 @@ void ControlSurface::send (const juce::MidiMessage& m)
 void ControlSurface::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
 {
     // thread MIDI: l'azione si esegue nel thread dei messaggi
-    if (! (m.isNoteOn() || m.isSysEx() || (m.isController() && m.getControllerValue() > 0))) return;
+    if (! (m.isNoteOn() || m.isSysEx() || m.isController())) return;
     juce::MessageManager::callAsync ([w = juce::WeakReference<ControlSurface> (this), m]
     {
         if (auto* s = w.get()) s->handle (m);
@@ -256,8 +264,17 @@ void ControlSurface::handle (const juce::MidiMessage& m)
         // durante l'animazione un pad (o un tasto della griglia) la chiude e non fa altro
         const bool pad = m.isNoteOn() && (want == Push2 ? (m.getNoteNumber() >= 36 && m.getNoteNumber() < 100) : true);
         if (pad) endIntro();
+        if (want == Push2 && m.isController() && m.getControllerNumber() == 59 && m.getControllerValue() > 0) { intro = false; suspendPush(); }
         return;
     }
+    if (want == Push2)
+    {
+        pushHandle (m);
+        refreshLeds (false);
+        updatePage();
+        return;
+    }
+    if (m.isController() && m.getControllerValue() == 0) return;
     int key = -1;
     if (m.isNoteOn()) key = m.getNoteNumber();
     else if (m.isController() && m.getControllerValue() > 0) key = ccKey (m.getControllerNumber());
@@ -318,10 +335,12 @@ void ControlSurface::act (Action a)
 void ControlSurface::timerCallback()
 {
     if (intro) { tickIntro(); return; }
-    if (display != nullptr && ++pageTicks >= 6) { pageTicks = 0; updatePage(); }
+    if (suspended) return;
+    if (display != nullptr && ++pageTicks >= 3) { pageTicks = 0; updatePage(); }
     if (choice != None && ++scanTicks >= 60)    // ogni 2 secondi
     {
         scanTicks = 0;
+        excludeFromHost();
         if (connected() && ! stillPresent())
         {
             log ("controller scollegato: " + name);
@@ -351,6 +370,7 @@ void ControlSurface::timerCallback()
 void ControlSurface::refreshLeds (bool force)
 {
     if (! connected() && ! sendHook) return;
+    if (want == Push2) { pushLeds (force); return; }
     auto& s = proc.shown;
     const bool playing = s.playing.load(), blink = (juce::Time::getMillisecondCounter() / 250) % 2 == 0;
     const int sec = s.section.load(), pend = s.pending.load(), mainVar = s.mainVar.load();
@@ -512,7 +532,9 @@ void ControlSurface::tickIntro()
 void ControlSurface::endIntro()
 {
     intro = false;
-    restorePalette();
+    // dopo l'onda: la tavolozza di Consolle (blu, verde, bianco tenui, ambra, rosso tenue) al posto dei colori dell'onda;
+    // quelli di fabbrica tornano all'uscita
+    if (want == Push2) writeStandardPalette();
     sent.clear();
     refreshLeds (true);
     pageTicks = 0;
@@ -579,55 +601,41 @@ juce::Image ControlSurface::renderIntro (double t) const
     return img;
 }
 
-juce::Image ControlSurface::renderPage() const
-{
-    // in alto le funzioni dei tasti sopra il display, al centro stile e stato, in basso le registrazioni
-    juce::Image img (juce::Image::RGB, push2::displayWidth, push2::displayHeight, true);
-    juce::Graphics g (img);
-    g.fillAll (ui::colours::recess);
-    const char* top[8] = { "BANCO -", "BANCO +", "TONO -", "TONO +", "TEMPO -", "TEMPO +", "", "" };
-    for (int i = 0; i < 8; ++i)
-    {
-        if (*top[i] == 0) continue;
-        g.setColour (ui::colours::chip);
-        g.fillRoundedRectangle (juce::Rectangle<float> (i * 120.f + 8.f, 4.f, 104.f, 20.f), 2.f);
-        g.setColour (ui::colours::chipText);
-        g.setFont (ui::Fonts::display (17.f));
-        g.drawText (top[i], i * 120 + 8, 4, 104, 20, juce::Justification::centred, false);
-    }
-    auto& s = proc.shown;
-    const auto styleName = proc.currentStyle() >= 0 ? proc.styleEntryName (proc.currentStyle()) : juce::String ("NESSUNO STILE");
-    g.setColour (ui::colours::print);
-    g.setFont (ui::Fonts::display (40.f));
-    g.drawText (ui::upper (styleName), 16, 32, 560, 46, juce::Justification::centredLeft, true);
-    g.setFont (ui::Fonts::label (18.f));
-    g.setColour (ui::colours::printDim);
-    const int sec = s.section.load();
-    const int tr = juce::roundToInt (proc.params.getRawParameterValue ("transpose")->load());
-    g.drawText ((s.playing.load() && sec >= 0 && sec < bfa::NumSecs ? juce::String (bfa::secName (sec)) : juce::String ("FERMO"))
-                    + "   BANCO " + ui::upper (proc.regBankName()) + "   TONO " + (tr > 0 ? "+" : "") + juce::String (tr),
-                16, 80, 640, 24, juce::Justification::centredLeft, true);
-    g.setColour (s.playing.load() ? ui::colours::ledGreen : ui::colours::print);
-    g.setFont (ui::Fonts::thin (60.f));
-    g.drawText (juce::String (juce::roundToInt (proc.params.getRawParameterValue ("tempo")->load())), 700, 30, 170, 70, juce::Justification::centredRight, false);
-    g.setColour (ui::colours::printDim);
-    g.setFont (ui::Fonts::label (16.f));
-    g.drawText ("BPM", 876, 64, 70, 24, juce::Justification::centredLeft, false);
-    for (int i = 0; i < 8; ++i)
-    {
-        const auto& r = proc.registration (i);
-        const bool cur = i == proc.lastRegistration();
-        const auto area = juce::Rectangle<float> (i * 120.f + 8.f, 116.f, 104.f, 38.f);
-        g.setColour (cur ? ui::colours::ledGreen : (r.used ? ui::colours::ledBlue.withAlpha (0.35f) : ui::colours::key));
-        g.fillRoundedRectangle (area, 3.f);
-        g.setColour (cur ? ui::colours::chipText : ui::colours::print);
-        g.setFont (ui::Fonts::display (16.f));
-        g.drawFittedText (juce::String (i + 1) + (r.used ? " " + ui::upper (r.name) : juce::String()), area.reduced (4.f).toNearestInt(), juce::Justification::centred, 2);
-    }
-    return img;
-}
-
 void ControlSurface::updatePage()
 {
     if (display != nullptr && ! intro) display->setImage (renderPage());
+}
+
+//==============================================================================
+
+void ControlSurface::excludeFromHost()
+{
+    // Nello standalone le porte del controller non devono arrivare all'arranger come tastiera
+    // (i pad suonerebbero e farebbero accordi) né ricevere le sue note (accenderebbero i pad):
+    // si tolgono da ingressi e uscita MIDI nelle impostazioni audio/MIDI.
+   #if defined (JucePlugin_Build_Standalone) && JucePlugin_Build_Standalone
+    if (proc.wrapperType != juce::AudioProcessor::wrapperType_Standalone) return;
+    auto* holder = juce::StandalonePluginHolder::getInstance();
+    if (holder == nullptr) return;
+    auto& dm = holder->deviceManager;
+    auto isController = [] (const juce::String& n)
+    {
+        const auto s = n.toLowerCase();
+        return s.contains ("push 2") || s.contains ("push2") || (s.contains ("launchpad mini") && ! s.contains ("mk3") && ! s.contains ("lpmini"));
+    };
+    for (auto& d : juce::MidiInput::getAvailableDevices())
+        if (isController (d.name) && dm.isMidiInputDeviceEnabled (d.identifier))
+        {
+            dm.setMidiInputDeviceEnabled (d.identifier, false);
+            log ("standalone: tolto l'ingresso MIDI " + d.name + " (lo usa il PAD)");
+        }
+    const auto outId = dm.getDefaultMidiOutputIdentifier();
+    if (outId.isNotEmpty())
+        for (auto& d : juce::MidiOutput::getAvailableDevices())
+            if (d.identifier == outId && isController (d.name))
+            {
+                dm.setDefaultMidiOutputDevice ({});
+                log ("standalone: tolta l'uscita MIDI " + d.name + " (lo usa il PAD)");
+            }
+   #endif
 }
