@@ -14,6 +14,263 @@ const char* stripNames[NumOutParts] = { "BATTERIA", "PERC", "BASSO", "ACC 1", "A
 // ordine nel mixer: batteria prima delle percussioni, come sugli arranger
 const int stripOrder[NumOutParts] = { Drum, Perc, Bass, Acc1, Acc2, Pad, Phr1, Phr2, Right, Lower };
 
+
+// SoundFont personale: a sinistra i preset dei SoundFont caricati, a destra le voci del nuovo file
+class SoundFontPanel : public juce::Component, private juce::ListBoxModel
+{
+public:
+    explicit SoundFontPanel (BellafrateProcessor& p) : proc (p)
+    {
+        for (int b = 0; b < GmSynth::maxBanks; ++b)
+            if (proc.soundFontFile (b) != juce::File())
+                bankBox.addItem ("BANCO " + juce::String (b + 1) + ": " + ui::upper (proc.soundFontFile (b).getFileNameWithoutExtension()), b + 1);
+        if (bankBox.getNumItems() == 0) bankBox.addItem ("BANCO 1: GENERALUSER GS", 1);
+        bankBox.setSelectedItemIndex (0, juce::dontSendNotification);
+        bankBox.onChange = [this] { refilter(); };
+        search.setFont (ui::Fonts::label (16.f));
+        search.setIndents (8, 6);
+        search.setTextToShowWhenEmpty ("CERCA PER NOME O NUMERO", C::printDim);
+        search.onTextChange = [this] { refilter(); };
+        presets.setModel (this);
+        presets.setRowHeight (24);
+        presets.setMultipleSelectionEnabled (true);
+        presets.setColour (juce::ListBox::backgroundColourId, C::recess);
+        presets.setTitle ("Preset del SoundFont");
+        auto& h = chosen.getHeader();
+        h.addColumn ("DA", 1, 44);
+        h.addColumn ("ORIGINE", 2, 78);
+        h.addColumn ("NOME", 3, 196);
+        h.addColumn ("NUOVO NUMERO", 4, 116);
+        h.setColour (juce::TableHeaderComponent::backgroundColourId, C::key);
+        h.setColour (juce::TableHeaderComponent::textColourId, C::print);
+        h.setColour (juce::TableHeaderComponent::outlineColourId, C::recessEdge);
+        h.setColour (juce::TableHeaderComponent::highlightColourId, C::keyTop);
+        chosen.setModel (&table);
+        chosen.setRowHeight (24);
+        chosen.setMultipleSelectionEnabled (true);
+        chosen.setColour (juce::ListBox::backgroundColourId, C::recess);
+        chosen.setTitle ("Voci del nuovo SoundFont");
+        format.addItem ("SF2: UN FILE, PER L'ARRANGER", 1);
+        format.addItem ("SFZ: CARTELLA DI WAV, PER ALTRI CAMPIONATORI", 2);
+        format.setSelectedId (1, juce::dontSendNotification);
+        for (auto* c : std::initializer_list<juce::Component*> { &bankBox, &search, &presets, &chosen, &format, &add, &inUse, &remove, &clear, &create })
+            addAndMakeVisible (c);
+        add.onClick = [this] { addSelected(); };
+        inUse.onClick = [this] { note = "AGGIUNTE " + juce::String (proc.addVoicesInUse()) + " VOCI IN USO"; repaint(); };
+        remove.onClick = [this]
+        {
+            auto rows = chosen.getSelectedRows();
+            for (int k = rows.size() - 1; k >= 0; --k) proc.removeCustomVoice (rows[k]);
+        };
+        clear.onClick = [this] { proc.clearCustomVoices(); };
+        create.onClick = [this] { save(); };
+        add.setTooltip ("Aggiunge i preset selezionati (anche più di uno), oppure doppio clic su un preset");
+        inUse.setTooltip ("Aggiunge le voci dello stile, delle registrazioni del banco, dei suoni scelti, di destra e sinistra");
+        proc.onCustomVoicesChanged = [this] { chosen.updateContent(); chosen.repaint(); repaint(); };
+        refilter();
+        setSize (1000, 580);
+    }
+    ~SoundFontPanel() override { proc.onCustomVoicesChanged = nullptr; setLookAndFeel (nullptr); }
+
+    void paint (juce::Graphics& g) override
+    {
+        ui::paintChassis (g, getLocalBounds());
+        ui::paintChip (g, { 12.f, 8.f, 172.f, 18.f }, "SOUNDFONT CARICATI");
+        ui::paintChip (g, { 452.f, 8.f, 220.f, 18.f }, "VOCI DEL NUOVO SOUNDFONT");
+        const auto& cv = proc.customVoices();
+        juce::String line = note;
+        if (line.isEmpty())
+        {
+            const int dups = duplicates();
+            line = cv.empty() ? juce::String ("NESSUNA VOCE SCELTA: SI USANO LE VOCI IN USO")
+                              : juce::String ((int) cv.size()) + " VOCI" + (dups > 0 ? "   " + juce::String (dups) + " CON UN NUMERO GIÀ USATO: VALE LA PRIMA" : juce::String());
+        }
+        ui::paintPrinted (g, { 452.f, (float) getHeight() - 34.f, 536.f, 24.f }, juce::String::fromUTF8 (line.toRawUTF8()), 14.f, juce::Justification::centredLeft, C::printDim);
+        ui::paintPrinted (g, { 12.f, (float) getHeight() - 34.f, 430.f, 24.f }, juce::String::fromUTF8 ("NUMERO NUOVO: BANCO/PROGRAMMA, PER ESEMPIO 0/25. SOLO USO PERSONALE."),
+                          13.f, juce::Justification::centredLeft, C::printDim);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12).withTrimmedTop (22).withTrimmedBottom (30);
+        auto left = r.removeFromLeft (428);
+        r.removeFromLeft (12);
+        bankBox.setBounds (left.removeFromTop (28)); left.removeFromTop (6);
+        search.setBounds (left.removeFromTop (28)); left.removeFromTop (6);
+        add.setBounds (left.removeFromBottom (30)); left.removeFromBottom (6);
+        presets.setBounds (left);
+        auto bottom = r.removeFromBottom (30);
+        create.setBounds (bottom.removeFromRight (120)); bottom.removeFromRight (6);
+        format.setBounds (bottom);
+        r.removeFromBottom (6);
+        auto buttons = r.removeFromBottom (30);
+        inUse.setBounds (buttons.removeFromLeft (150)); buttons.removeFromLeft (6);
+        remove.setBounds (buttons.removeFromLeft (90)); buttons.removeFromLeft (6);
+        clear.setBounds (buttons.removeFromLeft (90));
+        r.removeFromBottom (6);
+        chosen.setBounds (r);
+    }
+
+private:
+    BellafrateProcessor& proc;
+    juce::ComboBox bankBox, format;
+    juce::TextEditor search;
+    juce::ListBox presets;
+    juce::TableListBox chosen;
+    juce::TextButton add { "AGGIUNGI >" }, inUse { "+ VOCI IN USO" }, remove { "TOGLI" }, clear { "SVUOTA" }, create { "CREA" };
+    std::vector<GmSynth::Preset> all;
+    std::vector<int> shown;
+    juce::String note;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    int slot() const { return juce::jmax (0, bankBox.getSelectedId() - 1); }
+    void refilter()
+    {
+        all = proc.presetsOfBank (slot());
+        shown.clear();
+        const auto q = search.getText().trim().toLowerCase();
+        for (int i = 0; i < (int) all.size(); ++i)
+        {
+            const auto name = juce::String::fromUTF8 (all[(size_t) i].name.c_str()).toLowerCase();
+            const auto num = juce::String (all[(size_t) i].bank) + "/" + juce::String (all[(size_t) i].prog);
+            if (q.isEmpty() || name.contains (q) || num.startsWith (q)) shown.push_back (i);
+        }
+        presets.updateContent();
+        presets.repaint();
+    }
+    void addSelected()
+    {
+        const auto rows = presets.getSelectedRows();
+        for (int k = 0; k < rows.size(); ++k) addRow (rows[k]);
+    }
+    void addRow (int row)
+    {
+        if (row < 0 || row >= (int) shown.size()) return;
+        const auto& pr = all[(size_t) shown[(size_t) row]];
+        BellafrateProcessor::CustomVoice v;
+        v.file = proc.soundFontFile (slot()).getFullPathName();
+        if (v.file.isEmpty()) return;
+        v.bank = pr.bank; v.prog = pr.prog; v.slot = slot();
+        v.name = juce::String::fromUTF8 (pr.name.c_str());
+        proc.addCustomVoice (v);
+        note.clear();
+    }
+    static int number (const BellafrateProcessor::CustomVoice& c, bool bankPart)
+    {
+        return bankPart ? (c.newBank >= 0 ? c.newBank : c.bank) : (c.newProg >= 0 ? c.newProg : c.prog);
+    }
+    bool isDuplicate (int row) const
+    {
+        const auto& cv = proc.customVoices();
+        for (int k = 0; k < row; ++k)
+            if (number (cv[(size_t) k], true) == number (cv[(size_t) row], true) && number (cv[(size_t) k], false) == number (cv[(size_t) row], false)) return true;
+        return false;
+    }
+    int duplicates() const { int n = 0; for (int i = 0; i < (int) proc.customVoices().size(); ++i) n += isDuplicate (i); return n; }
+
+    void save()
+    {
+        const bool sfz = format.getSelectedId() == 2;
+        auto dir = bfa::userStyleFolder().getParentDirectory().getChildFile ("Suoni");
+        dir.createDirectory();
+        chooser = std::make_unique<juce::FileChooser> (sfz ? "Nome della cartella SFZ" : "Salva il SoundFont personale",
+                                                       dir.getChildFile (sfz ? "Personale" : "Personale.sf2"), sfz ? "*" : "*.sf2");
+        SoundFontPanel* self = this;          // MSVC: niente this dentro lambda annidate
+        juce::Component::SafePointer<SoundFontPanel> safe (self);
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [safe, sfz] (const juce::FileChooser& fc)
+                              {
+                                  auto* me = safe.getComponent();
+                                  auto f = fc.getResult();
+                                  if (me == nullptr || f == juce::File()) return;
+                                  if (! sfz) f = f.withFileExtension ("sf2");
+                                  for (int b = 0; b < GmSynth::maxBanks; ++b)
+                                      if (! sfz && me->proc.soundFontFile (b) == f) { me->note = juce::String::fromUTF8 ("SCEGLI UN ALTRO NOME: QUEL FILE È CARICATO IN UN BANCO"); me->repaint(); return; }
+                                  me->note = sfz ? "SCRIVO LA CARTELLA SFZ..." : "CREO IL SOUNDFONT...";
+                                  me->repaint();
+                                  me->proc.createSoundFont (f, sfz, [safe] (juce::String m)
+                                  {
+                                      if (auto* p2 = safe.getComponent()) { p2->note = ui::upper (m); p2->repaint(); }
+                                  });
+                              });
+    }
+
+    // elenco dei preset
+    int getNumRows() override { return (int) shown.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (row < 0 || row >= (int) shown.size()) return;
+        const auto& pr = all[(size_t) shown[(size_t) row]];
+        if (selected) { g.setColour (C::keyEdge.withAlpha (0.6f)); g.fillRect (0, 0, w, h); }
+        g.setColour (C::printDim);
+        g.setFont (ui::Fonts::label (14.f));
+        g.drawText (juce::String (pr.bank) + "/" + juce::String (pr.prog), juce::Rectangle<int> (8, 0, 66, h), juce::Justification::centredLeft);
+        g.setColour (C::print);
+        g.setFont (ui::Fonts::label (15.f));
+        g.drawText (ui::upper (juce::String::fromUTF8 (pr.name.c_str())), juce::Rectangle<int> (78, 0, w - 84, h), juce::Justification::centredLeft, true);
+    }
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { addRow (row); }
+
+    struct NumberCell : juce::Label
+    {
+        explicit NumberCell (SoundFontPanel& o) : owner (o)
+        {
+            setEditable (false, true, false);
+            setColour (juce::Label::textColourId, C::print);
+            setFont (ui::Fonts::label (15.f));
+            setTitle ("Numero nuovo, banco barra programma");
+        }
+        void textWasEdited() override
+        {
+            // "0/25", "0 25" o "25" (stesso banco)
+            const auto t = getText().replaceCharacters (" -.,", "////");
+            const auto& cv = owner.proc.customVoices();
+            if (row < 0 || row >= (int) cv.size()) return;
+            int b = number (cv[(size_t) row], true), p = t.getIntValue();
+            if (t.containsChar ('/')) { b = t.upToFirstOccurrenceOf ("/", false, false).getIntValue(); p = t.fromFirstOccurrenceOf ("/", false, false).getIntValue(); }
+            owner.proc.setCustomNumber (row, b, p);
+        }
+        SoundFontPanel& owner;
+        int row = -1;
+    };
+
+    // tabella delle voci scelte: modello a parte, perché ListBoxModel e TableListBoxModel hanno lo stesso getNumRows
+    struct Table : juce::TableListBoxModel
+    {
+        explicit Table (SoundFontPanel& o) : owner (o) {}
+        SoundFontPanel& owner;
+        int getNumRows() override { return (int) owner.proc.customVoices().size(); }
+        void paintRowBackground (juce::Graphics& g, int, int w, int h, bool selected) override
+        {
+            if (selected) { g.setColour (C::keyEdge.withAlpha (0.6f)); g.fillRect (0, 0, w, h); }
+        }
+        void paintCell (juce::Graphics& g, int row, int col, int w, int h, bool) override
+        {
+            const auto& cv = owner.proc.customVoices();
+            if (row < 0 || row >= (int) cv.size()) return;
+            const auto& c = cv[(size_t) row];
+            juce::String t;
+            if (col == 1) t = "B" + juce::String (c.slot + 1);
+            if (col == 2) t = juce::String (c.bank) + "/" + juce::String (c.prog);
+            if (col == 3) t = ui::upper (c.name);
+            g.setColour (col == 3 ? (owner.isDuplicate (row) ? C::ledRed : C::print) : C::printDim);
+            g.setFont (col == 3 ? ui::Fonts::label (15.f) : ui::Fonts::label (14.f));
+            g.drawText (t, juce::Rectangle<int> (6, 0, w - 8, h), juce::Justification::centredLeft, true);
+        }
+        juce::Component* refreshComponentForCell (int row, int col, bool, juce::Component* existing) override
+        {
+            if (col != 4) { delete existing; return nullptr; }
+            auto* l = dynamic_cast<NumberCell*> (existing);
+            if (l == nullptr) { delete existing; l = new NumberCell (owner); }
+            l->row = row;
+            const auto& cv = owner.proc.customVoices();
+            if (row >= 0 && row < (int) cv.size())
+                l->setText (juce::String (number (cv[(size_t) row], true)) + "/" + juce::String (number (cv[(size_t) row], false)), juce::dontSendNotification);
+            return l;
+        }
+    };
+    Table table { *this };
+};
+
 class PartsPanel : public juce::Component, private juce::Timer
 {
 public:
@@ -43,31 +300,12 @@ public:
         }
         addAndMakeVisible (report);
         addAndMakeVisible (makeSf);
-        makeSf.setTooltip ("Nuovo .sf2 con le sole voci in uso: stile, registrazioni del banco, suoni scelti, destra e sinistra. Solo per uso personale");
+        makeSf.setTooltip ("Sceglie le voci del SoundFont personale e lo salva in SF2 o SFZ. Solo per uso personale");
         makeSf.onClick = [this]
         {
-            std::vector<bfa::Sf2Pick> picks;
-            const int n = proc.soundFontPicks (picks);
-            chooser = std::make_unique<juce::FileChooser> ("Salva il SoundFont personale (" + juce::String (n) + " voci)",
-                                                           bfa::userStyleFolder().getParentDirectory().getChildFile ("Suoni").getChildFile ("Personale.sf2"), "*.sf2");
-            chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
-                                  [this] (const juce::FileChooser& fc)
-                                  {
-                                      auto f = fc.getResult();
-                                      if (f == juce::File()) return;
-                                      f = f.withFileExtension ("sf2");
-                                      for (int b = 0; b < bfa::GmSynth::maxBanks; ++b)
-                                          if (proc.soundFontFile (b) == f) { reportNote = juce::String::fromUTF8 ("SCEGLI UN ALTRO NOME: QUEL FILE È CARICATO IN UN BANCO"); repaint(); return; }
-                                      reportNote = "CREO IL SOUNDFONT...";
-                                      repaint();
-                                      // MSVC non accetta this dentro due lambda annidate: il puntatore si prende prima
-                                      PartsPanel* self = this;
-                                      juce::Component::SafePointer<PartsPanel> safe (self);
-                                      proc.createSoundFont (f, [safe] (juce::String m)
-                                      {
-                                          if (auto* p = safe.getComponent()) { p->reportNote = ui::upper (m); p->repaint(); }
-                                      });
-                                  });
+            auto panel = std::make_unique<SoundFontPanel> (proc);
+            panel->setLookAndFeel (&getLookAndFeel());     // lo stesso aspetto hardware del pannello PARTI
+            juce::CallOutBox::launchAsynchronously (std::move (panel), makeSf.getScreenBounds(), nullptr);
         };
         report.setTooltip ("Scrive in Documenti/MBStudio91/BellafrateArranger/Report-suoni.txt le voci dello stile e l'elenco dei preset dei SoundFont");
         report.onClick = [this]
@@ -322,9 +560,29 @@ BellafrateEditor::BellafrateEditor (BellafrateProcessor& p)
         juce::PopupMenu m;
         m.addItem (1, "SFF1, UNA FASCIA (CONSIGLIATO)");
         m.addItem (2, "SFF2, TRE FASCE");
+        m.addSeparator();
+        m.addItem (3, "NUOVO STILE DA CLIP MIDI...");
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&exportButton), [this] (int r)
         {
             if (r < 1) return;
+            if (r == 3)
+            {
+                // un file per sezione ("Main A.mid", "Fill B.mid", "Intro 1.mid"...) o per sezione e parte ("Main A - Basso.mid")
+                chooser = std::make_unique<juce::FileChooser> ("Scegli le clip MIDI dello stile (tutte insieme)", userStyleFolder(), "*.mid;*.midi");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                                      [this] (const juce::FileChooser& fc)
+                                      {
+                                          const auto files = fc.getResults();
+                                          if (files.isEmpty()) return;
+                                          bool ok = false;
+                                          const auto rep = proc.buildStyleFromClips (files, files[0].getParentDirectory().getFileName(), ok);
+                                          message = (ok ? juce::String ("STILE CREATO: ") : juce::String ("STILE NON CREATO: ")) + ui::upper (rep);
+                                          messageTicks = 200;
+                                          refreshStyles();
+                                          repaint();
+                                      });
+                return;
+            }
             const auto fmt = r == 2 ? StyleFormat::Sff2 : StyleFormat::Sff1;
             const auto name = proc.currentStyle() >= 0 ? proc.styleEntryName (proc.currentStyle()) : juce::String ("Stile");
             chooser = std::make_unique<juce::FileChooser> ("Esporta lo stile in .sty", userStyleFolder().getChildFile (juce::File::createLegalFileName (name) + ".sty"), "*.sty");

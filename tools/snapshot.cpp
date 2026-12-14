@@ -109,13 +109,35 @@ int main (int argc, char** argv)
             pad.setKind (ControlSurface::None);
         }
     }
+    if (const char* clipDir = std::getenv ("BFA_CLIPS"))
+    {
+        bool ok = false;
+        const auto files = juce::File (clipDir).findChildFiles (juce::File::findFiles, false, "*.mid");
+        const auto rep = proc.buildStyleFromClips (files, juce::File (clipDir).getFileName(), ok);
+        std::printf ("stile da clip: %d %s; scelto %s, sezioni A %d\n", (int) ok, rep.toRawUTF8(), proc.styleEntryName (proc.currentStyle()).toRawUTF8(),
+                     (int) ok);
+    }
     if (const char* sfOut = std::getenv ("BFA_SFTEST"))
     {
         std::vector<bfa::Sf2Pick> picks;
         std::printf ("voci da copiare: %d\n", proc.soundFontPicks (picks));
         bool finished = false;
-        proc.createSoundFont (juce::File (sfOut), [&] (juce::String m) { std::printf ("%s\n", m.toRawUTF8()); finished = true; });
-        for (int i = 0; i < 200 && ! finished; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        auto make = [&] (const juce::File& f, bool sfz)
+        {
+            finished = false;
+            proc.createSoundFont (f, sfz, [&] (juce::String m) { std::printf ("%s\n", m.toRawUTF8()); finished = true; });
+            for (int i = 0; i < 400 && ! finished; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        };
+        make (juce::File (sfOut), false);
+        // voci scelte a mano: due preset del banco 1, il secondo rinumerato
+        const auto pr = proc.presetsOfBank (0);
+        for (int k : { 10, 40 })
+            if (k < (int) pr.size())
+                proc.addCustomVoice ({ proc.soundFontFile (0).getFullPathName(), pr[(size_t) k].bank, pr[(size_t) k].prog, juce::String (pr[(size_t) k].name), -1, -1, 0 });
+        proc.setCustomNumber (1, 5, 99);
+        std::printf ("voci scelte: %zu\n", proc.customVoices().size());
+        make (juce::File (sfOut).getSiblingFile ("scelte.sf2"), false);
+        make (juce::File (sfOut).getSiblingFile ("scelte.sfz"), true);
     }
     std::unique_ptr<juce::AudioProcessorEditor> ed (proc.createEditor());
     juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
@@ -138,6 +160,19 @@ int main (int argc, char** argv)
             return nullptr;
         };
         if (auto* b = findT (*ed)) b->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+        if (const char* second = std::getenv ("BFA_PANEL_BUTTON2"))
+        {
+            // secondo tasto dentro una finestra aperta (CallOutBox): si cerca su tutto il desktop
+            std::function<juce::Button* (juce::Component&)> find2 = [&] (juce::Component& c) -> juce::Button*
+            {
+                if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && b->getButtonText() == second) return b;
+                for (auto* ch : c.getChildren()) if (auto* r = find2 (*ch)) return r;
+                return nullptr;
+            };
+            for (int i = 0; i < juce::Desktop::getInstance().getNumComponents(); ++i)
+                if (auto* b = find2 (*juce::Desktop::getInstance().getComponent (i))) { b->triggerClick(); break; }
+        }
         juce::MessageManager::getInstance()->runDispatchLoopUntil (6000);
         return 0;
     }

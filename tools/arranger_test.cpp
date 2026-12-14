@@ -8,6 +8,7 @@
 #include "AudioPlayer.h"
 #include "StyleWriter.h"
 #include "Sf2Subset.h"
+#include "StyleBuilder.h"
 #if BFA_WITH_GM
 #include "GmSynth.h"
 #endif
@@ -17,6 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
+#include <map>
+#include <tuple>
 #include <functional>
 #include <memory>
 #include <iterator>
@@ -306,6 +310,94 @@ int main (int argc, char** argv)
         return failures ? 1 : 0;
     }
 #if BFA_WITH_GM
+    if (argc >= 4 && std::strcmp (argv[1], "clips") == 0)
+    {
+        // clips <stile> <cartella>: smonta lo stile in clip MIDI, le rimonta con buildStyle e confronta
+        namespace fs = std::filesystem;
+        Style a;
+        if (! loadFile (argv[2], a)) return 1;
+        fs::create_directories (argv[3]);
+        const int ppq = 480;
+        auto smf = [&] (const std::vector<std::tuple<uint32_t, int, std::vector<uint8_t>>>& evIn, uint32_t endTick)
+        {
+            auto ev = evIn;
+            std::stable_sort (ev.begin(), ev.end(), [] (auto& x, auto& y) { return std::get<0> (x) != std::get<0> (y) ? std::get<0> (x) < std::get<0> (y) : std::get<1> (x) < std::get<1> (y); });
+            std::vector<uint8_t> t;
+            auto vlq = [&t] (uint32_t v) { uint8_t b[5]; int n = 0; b[n++] = v & 0x7f; while ((v >>= 7)) b[n++] = (uint8_t) ((v & 0x7f) | 0x80); while (n) t.push_back (b[--n]); };
+            const uint32_t us = (uint32_t) std::round (60000000.0 / a.tempo);
+            vlq (0); for (uint8_t x : std::initializer_list<uint8_t> { 0xff, 0x51, 0x03, (uint8_t) (us >> 16), (uint8_t) (us >> 8), (uint8_t) us }) t.push_back (x);
+            int dd = 0; for (int d = a.sigDen; d > 1; d >>= 1) ++dd;
+            vlq (0); for (uint8_t x : std::initializer_list<uint8_t> { 0xff, 0x58, 0x04, (uint8_t) a.sigNum, (uint8_t) dd, 0x18, 0x08 }) t.push_back (x);
+            uint32_t last = 0;
+            for (auto& e : ev) { vlq (std::get<0> (e) - last); last = std::get<0> (e); t.insert (t.end(), std::get<2> (e).begin(), std::get<2> (e).end()); }
+            vlq (endTick > last ? endTick - last : 0); for (uint8_t x : std::initializer_list<uint8_t> { 0xff, 0x2f, 0x00 }) t.push_back (x);
+            std::vector<uint8_t> f { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, (uint8_t) (ppq >> 8), (uint8_t) ppq, 'M', 'T', 'r', 'k' };
+            for (int k = 3; k >= 0; --k) f.push_back ((uint8_t) (t.size() >> (8 * k)));
+            f.insert (f.end(), t.begin(), t.end());
+            return f;
+        };
+        static const char* yname[NumSecs] = { "Intro A", "Intro B", "Intro C", "Main A", "Main B", "Main C", "Main D", "Fill In AA", "Fill In BB", "Fill In CC", "Fill In DD", "Fill In BA", "Ending A", "Ending B", "Ending C" };
+        static const char* pname[NumParts] = { "Perc", "Batteria", "Basso", "Acc 1", "Acc 2", "Pad", "Frase 1", "Frase 2" };
+        static const int dest[NumParts] = { 8, 9, 10, 11, 12, 13, 14, 15 };
+        std::vector<StyleClip> clips;
+        for (int sx = 0; sx < NumSecs; ++sx)
+        {
+            const auto& sec = a.secs[(size_t) sx];
+            if (! sec.present) continue;
+            const bool perPart = isFill (sx);       // i fill un file per parte, il resto un file per sezione
+            std::map<int, std::vector<std::tuple<uint32_t, int, std::vector<uint8_t>>>> files;
+            for (auto& so : sec.sources)
+            {
+                auto& ev = files[perPart ? so.part : -1];
+                const uint8_t ch = (uint8_t) dest[so.part];
+                if (sx == MainA)
+                    for (auto& c : a.setup[(size_t) so.part])
+                        ev.push_back ({ 0, 0, (c.status == 0xc0) ? std::vector<uint8_t> { (uint8_t) (c.status | ch), c.d1 } : std::vector<uint8_t> { (uint8_t) (c.status | ch), c.d1, c.d2 } });
+                for (auto& n : so.track.notes)
+                {
+                    const uint32_t t0 = (uint32_t) std::llround (n.beat * ppq), t1 = std::max (t0 + 1, (uint32_t) std::llround ((n.beat + n.len) * ppq));
+                    ev.push_back ({ t0, 2, { (uint8_t) (0x90 | ch), n.pitch, n.vel } });
+                    ev.push_back ({ t1, 1, { (uint8_t) (0x80 | ch), n.pitch, 0 } });
+                }
+            }
+            for (auto& [p, ev] : files)
+            {
+                const std::string fn = std::string (yname[sx]) + (p >= 0 ? std::string (" - ") + pname[p] : std::string()) + ".mid";
+                auto bytes = smf (ev, (uint32_t) std::llround (sec.length * ppq));
+                std::ofstream (fs::path (argv[3]) / fn, std::ios::binary).write ((const char*) bytes.data(), (std::streamsize) bytes.size());
+                clips.push_back ({ fn, bytes });
+            }
+        }
+        Style b;
+        std::vector<std::string> log;
+        std::string err;
+        if (! buildStyle (clips, a.name, b, log, err)) { std::printf ("build: %s\n", err.c_str()); return 1; }
+        int ok = 0, tot = 0, na = 0, nb = 0;
+        for (int sx = 0; sx < NumSecs; ++sx)
+        {
+            if (! a.secs[(size_t) sx].present) continue;
+            ++tot;
+            bool same = b.secs[(size_t) sx].present && std::abs (a.secs[(size_t) sx].length - b.secs[(size_t) sx].length) < 1e-6;
+            for (int p = 0; p < NumParts; ++p)
+            {
+                std::vector<std::tuple<long long, int, int>> x, y;
+                for (auto& so : a.secs[(size_t) sx].sources) if (so.part == p) for (auto& n : so.track.notes) x.push_back ({ std::llround (n.beat * ppq), n.pitch, n.vel });
+                for (auto& so : b.secs[(size_t) sx].sources) if (so.part == p) for (auto& n : so.track.notes) y.push_back ({ std::llround (n.beat * ppq), n.pitch, n.vel });
+                std::sort (x.begin(), x.end()); std::sort (y.begin(), y.end());
+                na += (int) x.size(); nb += (int) y.size();
+                if (x != y) { same = false; std::printf ("  %s %s: %zu note, ricostruite %zu\n", secName (sx), partName (p), x.size(), y.size()); }
+            }
+            ok += same;
+        }
+        std::printf ("%s: %zu clip, sezioni uguali %d su %d, note %d/%d, tempo %.1f/%.1f\n", argv[2], clips.size(), ok, tot, na, nb, a.tempo, b.tempo);
+        if (std::getenv ("BFA_LOG")) for (auto& l : log) std::printf ("  %s\n", l.c_str());
+        // lo stile costruito si scrive anche in .sty e si rilegge
+        std::vector<uint8_t> sty;
+        Style c;
+        CHECK (writeStyle (b, StyleFormat::Sff1, sty, err) && loadStyle (sty.data(), sty.size(), b.name, c, err), "stile costruito non esportabile: %s", err.c_str());
+        CHECK (ok == tot && na == nb, "ricostruzione diversa");
+        return failures ? 1 : 0;
+    }
     if (argc >= 5 && std::strcmp (argv[1], "subset") == 0)
     {
         // subset <stile> <sorgente.sf2> <nuovo.sf2>: SoundFont con le sole voci che lo stile usa
@@ -324,6 +416,14 @@ int main (int argc, char** argv)
         // suoni di destra e sinistra predefiniti dell'arranger: pianoforte (0) e archi (48)
         for (int prog : { 0, 48 }) { const auto m = gm->match (0, 0, 0, prog, false); if (m.quality != GmSynth::None) picks.push_back ({ argv[3], m.bank, m.prog }); }
         Sf2SubsetReport rep;
+        if (argc >= 6 && std::strcmp (argv[5], "sfz") == 0)
+        {
+            // subset ... <cartella> sfz: stessa scelta di voci, scritta in SFZ
+            if (! writeSfz (picks, argv[4], rep, err)) { std::printf ("sfz: %s\n", err.c_str()); return 1; }
+            std::printf ("%s: %d preset SFZ, %d campioni WAV, %.2f MB, mancanti %zu\n", argv[4], rep.presets, rep.samples, rep.megabytes, rep.missing.size());
+            for (auto& m : rep.missing) std::printf ("  manca %s\n", m.c_str());
+            return 0;
+        }
         if (! writeSf2Subset (picks, argv[4], "Prova " + st.name, rep, err)) { std::printf ("subset: %s\n", err.c_str()); return 1; }
         std::vector<Sf2PresetInfo> list;
         if (! listSf2Presets (argv[4], list, err)) { std::printf ("riletto: %s\n", err.c_str()); return 1; }

@@ -10,6 +10,7 @@
 #include "ControlSurface.h"
 #include "StyleWriter.h"
 #include "Sf2Subset.h"
+#include "StyleBuilder.h"
 #include "MBStudioMidi.h"
 
 namespace bfa
@@ -91,6 +92,8 @@ public:
     int currentStyle() const { return current; }
     juce::String styleEntryName (int i) const { return i >= 0 && i < (int) library.size() ? library[(size_t) i].name : juce::String(); }
     juce::String exportStyle (const juce::File&, bfa::StyleFormat);   // vuota se riuscita
+    // stile nuovo da clip MIDI: salvato come .sty (SFF1) nella cartella Stili e scelto; restituisce il resoconto
+    juce::String buildStyleFromClips (const juce::Array<juce::File>& clips, const juce::String& name, bool& ok);
     void selectStyle (int index);
     juce::String addStyleFile (const juce::File&);          // vuoto se è andata bene, altrimenti il motivo
     void rescanUserFolder();
@@ -145,7 +148,17 @@ public:
     // Lavora in un thread a parte; done arriva nel thread dei messaggi con il testo da mostrare.
     int soundFontPicks (std::vector<bfa::Sf2Pick>&) const;
     juce::File soundFontFile (int bank) const { return bank >= 0 && bank < bfa::GmSynth::maxBanks ? soundFontFiles[(size_t) bank] : juce::File(); }
-    void createSoundFont (const juce::File&, std::function<void (juce::String)> done);  // testo con voci dello stile e preset dei SoundFont
+    // voci scelte una per una per il SoundFont personale (thread dei messaggi); vuoto = voci in uso
+    struct CustomVoice { juce::String file; int bank = 0, prog = 0; juce::String name; int newBank = -1, newProg = -1; int slot = 0; };
+    const std::vector<CustomVoice>& customVoices() const noexcept { return custom; }
+    void addCustomVoice (const CustomVoice&);
+    void removeCustomVoice (int index);
+    void clearCustomVoices();
+    void setCustomNumber (int index, int bank, int prog);
+    int addVoicesInUse();                                   // voci aggiunte
+    std::vector<bfa::GmSynth::Preset> presetsOfBank (int slot) const;
+    std::function<void()> onCustomVoicesChanged;
+    void createSoundFont (const juce::File&, bool sfz, std::function<void (juce::String)> done);  // testo con voci dello stile e preset dei SoundFont
 
     // playlist (thread dei messaggi): percorsi dei file, posizione del brano in corso
     const juce::StringArray& playlist() const noexcept { return playlistPaths; }
@@ -223,6 +236,8 @@ private:
     std::atomic<const bfa::Song*> wantedSong { nullptr };
     std::array<int, 16> songVol {}, songSent {};
     int lastSongBank = -1;
+    std::vector<CustomVoice> custom;
+    void customChanged() { if (onCustomVoicesChanged) onCustomVoicesChanged(); }
     std::array<bfa::Registration, numRegs> regs;
     std::unique_ptr<ControlSurface> pad;
     juce::File regBank;

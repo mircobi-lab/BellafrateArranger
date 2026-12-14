@@ -526,4 +526,6 @@ std::vector<StyleVoice> collectVoices (const Style& st)
         for (int m : msbs[p]) for (int l : lsbs[p]) for (int g : progs[p]) add ({ p, m, l, g });
     return out;
 }
+
+PartRule defaultPartRule (int part, int sec) { return defaultRule (part, sec); }
 }

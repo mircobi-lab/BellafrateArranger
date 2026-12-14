@@ -11,6 +11,11 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <cmath>
+#include <cctype>
+#include <filesystem>
+#include <cstdio>
+#include <algorithm>
 
 namespace bfa
 {
@@ -336,6 +341,213 @@ bool writeSf2Subset (const std::vector<Sf2Pick>& picks, const std::string& outFi
     rep.samples = (int) o.shdr.size() - 1;
     rep.megabytes = (double) total / (1024.0 * 1024.0);
     if (o.rom) rep.missing.push_back ("campioni ROM non copiati");
+    return true;
+}
+
+namespace
+{
+// valori di un insieme di generatori, con i valori di partenza della specifica SF2
+struct Gens
+{
+    int v[61] {};
+    bool set[61] {};
+    Gens()
+    {
+        for (int g : { 33, 34, 35, 36, 38, 25, 26, 27, 28, 30 }) v[g] = -12000;   // tempi degli inviluppi: quasi zero
+        v[8] = 13500;      // filtro aperto
+        v[56] = 100;       // scaleTuning
+        v[58] = -1;        // overridingRootKey
+        v[43] = 127 << 8;  // keyRange 0-127
+        v[44] = 127 << 8;  // velRange 0-127
+        v[46] = v[47] = -1;
+    }
+    void apply (const std::vector<Gen>& src, int from, int to)
+    {
+        for (int g = from; g < to && g < (int) src.size(); ++g)
+        {
+            const int op = src[(size_t) g].oper;
+            if (op >= 61) continue;
+            v[op] = (op == 43 || op == 44 || op == 41 || op == 53) ? (int) src[(size_t) g].amount : (int) (int16_t) src[(size_t) g].amount;
+            set[op] = true;
+        }
+    }
+    int lo (int op) const { return v[op] & 0xff; }
+    int hi (int op) const { return (v[op] >> 8) & 0xff; }
+};
+
+std::string safeName (const char* n20)
+{
+    std::string r;
+    for (int i = 0; i < 20 && n20[i] != 0; ++i)
+    {
+        const char c = n20[i];
+        r += (std::isalnum ((unsigned char) c) || c == '-' || c == '_' || c == ' ') ? c : '_';
+    }
+    while (! r.empty() && r.back() == ' ') r.pop_back();
+    return r.empty() ? std::string ("senza nome") : r;
+}
+
+bool writeWav16 (const std::string& path, Source& s, const Shdr& h, bool with24, std::string& err)
+{
+    const uint32_t len = h.end > h.start ? h.end - h.start : 0;
+    std::vector<char> pcm ((size_t) len * 2);
+    s.in.clear();
+    s.in.seekg ((std::streamoff) (s.smplOff + (uint64_t) h.start * 2));
+    if (len > 0 && ! s.in.read (pcm.data(), (std::streamsize) pcm.size())) { err = "campioni non leggibili in " + s.file; return false; }
+    std::vector<char> lsb;
+    if (with24 && s.sm24Size > 0)
+    {
+        lsb.resize (len);
+        s.in.clear();
+        s.in.seekg ((std::streamoff) (s.sm24Off + h.start));
+        if (! s.in.read (lsb.data(), (std::streamsize) lsb.size())) lsb.clear();
+    }
+    const int bytes = lsb.empty() ? 2 : 3;
+    std::ofstream f (path, std::ios::binary | std::ios::trunc);
+    if (! f) { err = "non riesco a scrivere " + path; return false; }
+    W w { f };
+    const uint32_t data = len * (uint32_t) bytes;
+    w.tag ("RIFF"); w.u32 (36 + data + (data & 1)); w.tag ("WAVE");
+    w.tag ("fmt "); w.u32 (16); w.u16 (1); w.u16 (1); w.u32 (h.rate); w.u32 (h.rate * (uint32_t) bytes); w.u16 ((uint32_t) bytes); w.u16 ((uint32_t) bytes * 8);
+    w.tag ("data"); w.u32 (data);
+    if (bytes == 2) w.raw (pcm.data(), pcm.size());
+    else
+        for (uint32_t i = 0; i < len; ++i) { const char b[3] = { lsb[i], pcm[i * 2], pcm[i * 2 + 1] }; w.raw (b, 3); }
+    if (data & 1) w.zeros (1);
+    return (bool) f;
+}
+
+double seconds (int timecents) { return std::pow (2.0, timecents / 1200.0); }
+}
+
+bool writeSfz (const std::vector<Sf2Pick>& picks, const std::string& outDir, Sf2SubsetReport& rep, std::string& error)
+{
+    namespace fs = std::filesystem;
+    rep = {};
+    std::error_code ec;
+    fs::create_directories (fs::path (outDir) / "samples", ec);
+    if (ec) { error = "non riesco a creare " + outDir; return false; }
+    std::map<std::string, std::unique_ptr<Source>> sources;
+    std::map<std::pair<Source*, int>, std::string> wavs;     // campione già scritto -> nome del file
+    std::set<std::pair<int, int>> taken;
+    uint64_t total = 0;
+    for (auto& pk : picks)
+    {
+        auto& src = sources[pk.file];
+        if (src == nullptr)
+        {
+            src = std::make_unique<Source>();
+            if (! src->open (pk.file, error)) return false;
+        }
+        Source& s = *src;
+        const int nb = pk.newBank >= 0 ? pk.newBank : pk.bank, np = pk.newProg >= 0 ? pk.newProg : pk.prog;
+        if (taken.count ({ nb, np }) != 0) continue;
+        int pi = -1;
+        for (size_t i = 0; i + 1 < s.phdr.size(); ++i)
+            if (s.phdr[i].bank == pk.bank && s.phdr[i].prog == pk.prog) { pi = (int) i; break; }
+        if (pi < 0) { rep.missing.push_back (std::to_string (pk.bank) + "/" + std::to_string (pk.prog)); continue; }
+        taken.insert ({ nb, np });
+
+        char head[16];
+        std::snprintf (head, sizeof (head), "%03d-%03d ", nb, np);
+        const std::string sfzName = head + safeName (s.phdr[(size_t) pi].name) + ".sfz";
+        std::string text = "// " + safeName (s.phdr[(size_t) pi].name) + ", banco " + std::to_string (nb) + " programma " + std::to_string (np)
+                         + "\n// esportato da BellafrateArranger (MBStudio91) dal SoundFont " + fs::path (pk.file).filename().string()
+                         + "\n// solo per uso personale\n\n<control>\ndefault_path=samples/\n\n";
+        int regions = 0;
+        // zone del preset: la prima senza strumento è la zona globale
+        const int pb0 = s.phdr[(size_t) pi].bag, pb1 = s.phdr[(size_t) pi + 1].bag;
+        Gens pglobal;
+        for (int b = pb0; b < pb1 && b + 1 < (int) s.pbag.size(); ++b)
+        {
+            Gens pz;
+            pz.apply (s.pgen, s.pbag[(size_t) b].gen, s.pbag[(size_t) b + 1].gen);
+            if (! pz.set[41]) { if (b == pb0) pglobal = pz; continue; }
+            Gens p = pglobal;
+            p.apply (s.pgen, s.pbag[(size_t) b].gen, s.pbag[(size_t) b + 1].gen);
+            const int ii = p.v[41];
+            if (ii < 0 || ii + 1 >= (int) s.inst.size()) continue;
+            const int ib0 = s.inst[(size_t) ii].bag, ib1 = s.inst[(size_t) ii + 1].bag;
+            Gens iglobal;
+            for (int c = ib0; c < ib1 && c + 1 < (int) s.ibag.size(); ++c)
+            {
+                Gens iz;
+                iz.apply (s.igen, s.ibag[(size_t) c].gen, s.ibag[(size_t) c + 1].gen);
+                if (! iz.set[53]) { if (c == ib0) iglobal = iz; continue; }
+                Gens g = iglobal;
+                g.apply (s.igen, s.ibag[(size_t) c].gen, s.ibag[(size_t) c + 1].gen);
+                const int si = g.v[53];
+                if (si < 0 || si + 1 >= (int) s.shdr.size()) continue;
+                const Shdr& h = s.shdr[(size_t) si];
+                if ((h.type & 0x8000) != 0) continue;    // ROM
+                // zone di tasti e velocity: intersezione tra preset e strumento
+                const int klo = std::max (p.lo (43), g.lo (43)), khi = std::min (p.hi (43), g.hi (43));
+                const int vlo = std::max (p.lo (44), g.lo (44)), vhi = std::min (p.hi (44), g.hi (44));
+                if (klo > khi || vlo > vhi) continue;
+                // i valori del preset si sommano a quelli dello strumento
+                auto val = [&] (int op) { return g.v[op] + (p.set[op] || pglobal.set[op] ? p.v[op] : 0); };
+                auto& wav = wavs[{ &s, si }];
+                if (wav.empty())
+                {
+                    char nm[24];
+                    std::snprintf (nm, sizeof (nm), "%05d ", rep.samples + 1);
+                    wav = nm + safeName (h.name) + ".wav";
+                    if (! writeWav16 ((fs::path (outDir) / "samples" / wav).string(), s, h, true, error)) return false;
+                    total += (uint64_t) (h.end - h.start) * 2;
+                    ++rep.samples;
+                }
+                const int len = (int) (h.end - h.start);
+                const int off = g.v[0] + g.v[4] * 32768, endOff = g.v[1] + g.v[12] * 32768;
+                const int ls = (int) h.loopStart - (int) h.start + g.v[2] + g.v[45] * 32768;
+                const int le = (int) h.loopEnd - (int) h.start + g.v[3] + g.v[50] * 32768;
+                const int root = g.v[58] >= 0 ? g.v[58] : h.pitch;
+                std::string r = "<region> sample=" + wav;
+                auto opc = [&r] (const char* k, const std::string& v) { r += std::string (" ") + k + "=" + v; };
+                auto num = [] (double x) { char b[32]; std::snprintf (b, sizeof (b), "%.4g", x); return std::string (b); };
+                opc ("lokey", std::to_string (klo)); opc ("hikey", std::to_string (khi));
+                if (vlo > 0 || vhi < 127) { opc ("lovel", std::to_string (vlo)); opc ("hivel", std::to_string (vhi)); }
+                opc ("pitch_keycenter", std::to_string (root));
+                if (val (56) != 100) opc ("pitch_keytrack", std::to_string (val (56)));
+                if (val (51) != 0) opc ("transpose", std::to_string (val (51)));
+                if (val (52) + h.corr != 0) opc ("tune", std::to_string (val (52) + h.corr));
+                if (off > 0) opc ("offset", std::to_string (off));
+                if (endOff != 0) opc ("end", std::to_string (std::max (0, len - 1 + endOff)));
+                const int mode = g.v[54] & 3;
+                if (mode == 1 || mode == 3)
+                {
+                    opc ("loop_mode", mode == 1 ? "loop_continuous" : "loop_sustain");
+                    opc ("loop_start", std::to_string (std::max (0, ls)));
+                    opc ("loop_end", std::to_string (std::max (0, le - 1)));    // in SFZ l'ultimo campione è compreso
+                }
+                else opc ("loop_mode", "no_loop");
+                // attenuazione in centibel: FluidSynth la applica al 40% (compatibilità E-mu), qui come FluidSynth
+                if (val (48) != 0) opc ("volume", num (-0.04 * val (48)));
+                if (val (17) != 0) opc ("pan", num (std::clamp (val (17) / 5.0, -100.0, 100.0)));
+                if (val (34) > -12000) opc ("ampeg_attack", num (seconds (val (34))));
+                if (val (35) > -12000) opc ("ampeg_hold", num (seconds (val (35))));
+                if (val (33) > -12000) opc ("ampeg_delay", num (seconds (val (33))));
+                opc ("ampeg_decay", num (val (36) > -12000 ? seconds (val (36)) : 0.001));
+                opc ("ampeg_sustain", num (100.0 * std::pow (10.0, -std::clamp (val (37), 0, 1440) / 200.0)));
+                opc ("ampeg_release", num (val (38) > -12000 ? seconds (val (38)) : 0.001));
+                if (val (8) < 13500)
+                {
+                    opc ("fil_type", "lpf_2p");
+                    opc ("cutoff", num (8.176 * std::pow (2.0, val (8) / 1200.0)));
+                    if (val (9) > 0) opc ("resonance", num (val (9) / 10.0));
+                }
+                if (g.v[57] > 0) { opc ("group", std::to_string (g.v[57])); opc ("off_by", std::to_string (g.v[57])); }
+                text += r + "\n";
+                ++regions;
+            }
+        }
+        if (regions == 0) { rep.missing.push_back (std::to_string (pk.bank) + "/" + std::to_string (pk.prog) + " senza zone"); continue; }
+        std::ofstream f ((fs::path (outDir) / sfzName).string(), std::ios::trunc);
+        f << text;
+        if (! f) { error = "non riesco a scrivere " + sfzName; return false; }
+        ++rep.presets;
+    }
+    if (rep.presets == 0) { error = "nessuno dei preset scelti è nei SoundFont"; return false; }
+    rep.megabytes = (double) total / (1024.0 * 1024.0);
     return true;
 }
 }

@@ -487,6 +487,43 @@ juce::String BellafrateProcessor::exportStyle (const juce::File& f, StyleFormat 
     return {};
 }
 
+juce::String BellafrateProcessor::buildStyleFromClips (const juce::Array<juce::File>& files, const juce::String& name, bool& ok)
+{
+    ok = false;
+    std::vector<StyleClip> clips;
+    for (auto& f : files)
+    {
+        juce::MemoryBlock mb;
+        if (! f.loadFileAsData (mb)) continue;
+        clips.push_back ({ f.getFileName().toStdString(), std::vector<uint8_t> ((const uint8_t*) mb.getData(), (const uint8_t*) mb.getData() + mb.getSize()) });
+    }
+    Style st;
+    std::vector<std::string> log;
+    std::string err;
+    if (! buildStyle (clips, name.toStdString(), st, log, err)) return juce::String::fromUTF8 (err.c_str());
+    std::vector<uint8_t> bytes;
+    if (! writeStyle (st, StyleFormat::Sff1, bytes, err)) return juce::String::fromUTF8 (err.c_str());
+    const auto out = userStyleFolder().getChildFile (juce::File::createLegalFileName (name) + ".sty");
+    if (! out.replaceWithData (bytes.data(), bytes.size())) return "non riesco a scrivere " + out.getFileName();
+    // stesso file già in libreria (stile ricostruito): si rilegge da capo
+    for (int i = 0; i < (int) library.size(); ++i)
+        if (library[(size_t) i].source == out.getFullPathName()) { library.erase (library.begin() + i); if (current >= i) current = juce::jmax (0, current - 1); break; }
+    const auto e2 = addStyleFile (out);
+    if (e2.isNotEmpty()) return e2;
+    ok = true;
+    int sections = 0;
+    for (auto& sc : st.secs) sections += sc.present;
+    juce::String r;
+    r << out.getFileName() << ": " << (int) clips.size() << " clip, " << sections << " sezioni";
+    int skipped = 0;
+    for (auto& l : log) skipped += juce::String (l).contains ("saltat");
+    if (skipped > 0) r << ", " << skipped << " file o note saltati (vedi Stili/" << juce::File::createLegalFileName (name) << ".txt)";
+    juce::String text;
+    for (auto& l : log) text << juce::String::fromUTF8 (l.c_str()) << "\n";
+    userStyleFolder().getChildFile (juce::File::createLegalFileName (name) + ".txt").replaceWithText (text);
+    return r;
+}
+
 void BellafrateProcessor::storeRegistration (int i)
 {
     if (i < 0 || i >= numRegs) return;
@@ -703,20 +740,90 @@ int BellafrateProcessor::soundFontPicks (std::vector<Sf2Pick>& picks) const
     return (int) picks.size();
 }
 
-void BellafrateProcessor::createSoundFont (const juce::File& out, std::function<void (juce::String)> done)
+std::vector<GmSynth::Preset> BellafrateProcessor::presetsOfBank (int slot) const
+{
+    const auto* gm = gmActive.load();
+    if (gm == nullptr || ! gm->hasBank (slot)) return {};
+    return gm->presets (slot);
+}
+
+void BellafrateProcessor::addCustomVoice (const CustomVoice& v)
+{
+    for (auto& c : custom) if (c.file == v.file && c.bank == v.bank && c.prog == v.prog) return;   // già scelta
+    custom.push_back (v);
+    customChanged();
+}
+
+void BellafrateProcessor::removeCustomVoice (int i)
+{
+    if (i < 0 || i >= (int) custom.size()) return;
+    custom.erase (custom.begin() + i);
+    customChanged();
+}
+
+void BellafrateProcessor::clearCustomVoices()
+{
+    custom.clear();
+    customChanged();
+}
+
+void BellafrateProcessor::setCustomNumber (int i, int bank, int prog)
+{
+    if (i < 0 || i >= (int) custom.size()) return;
+    auto& c = custom[(size_t) i];
+    c.newBank = bank == c.bank && prog == c.prog ? -1 : juce::jlimit (0, 16383, bank);
+    c.newProg = bank == c.bank && prog == c.prog ? -1 : juce::jlimit (0, 127, prog);
+    customChanged();
+}
+
+int BellafrateProcessor::addVoicesInUse()
 {
     std::vector<Sf2Pick> picks;
-    if (soundFontPicks (picks) == 0) { done ("nessuna voce da copiare: carica prima un SoundFont"); return; }
+    soundFontPicks (picks);
+    const size_t before = custom.size();
+    for (auto& pk : picks)
+    {
+        CustomVoice v;
+        v.file = juce::String (pk.file);
+        v.bank = pk.bank;
+        v.prog = pk.prog;
+        for (int sl = 0; sl < GmSynth::maxBanks; ++sl)
+            if (soundFontFiles[(size_t) sl].getFullPathName() == v.file)
+            {
+                v.slot = sl;
+                for (auto& pr : presetsOfBank (sl)) if (pr.bank == v.bank && pr.prog == v.prog) v.name = juce::String::fromUTF8 (pr.name.c_str());
+                break;
+            }
+        bool dup = false;
+        for (auto& c : custom) dup = dup || (c.file == v.file && c.bank == v.bank && c.prog == v.prog);
+        if (! dup) custom.push_back (v);
+    }
+    customChanged();
+    return (int) (custom.size() - before);
+}
+
+void BellafrateProcessor::createSoundFont (const juce::File& out, bool sfz, std::function<void (juce::String)> done)
+{
+    std::vector<Sf2Pick> picks;
+    if (! custom.empty())
+        for (auto& c : custom) picks.push_back ({ c.file.toStdString(), c.bank, c.prog, c.newBank, c.newProg });
+    else soundFontPicks (picks);
+    if (picks.empty()) { done ("nessuna voce da copiare: carica prima un SoundFont"); return; }
     const auto name = out.getFileNameWithoutExtension().toStdString();
-    loader.addJob ([picks, out, name, done]
+    loader.addJob ([picks, out, name, done, sfz]
     {
         Sf2SubsetReport rep;
         std::string err;
         juce::String msg;
-        if (writeSf2Subset (picks, out.getFullPathName().toStdString(), name, rep, err))
-            msg << "CREATO " << out.getFileName() << ": " << rep.presets << " VOCI, " << juce::String (rep.megabytes, 1) << " MB"
+        // SFZ: una cartella con il nome scelto, dentro un .sfz per voce e i WAV in samples/
+        const auto target = sfz ? out.getParentDirectory().getChildFile (out.getFileNameWithoutExtension()) : out;
+        const bool ok = sfz ? writeSfz (picks, target.getFullPathName().toStdString(), rep, err)
+                            : writeSf2Subset (picks, target.getFullPathName().toStdString(), name, rep, err);
+        if (ok)
+            msg << "CREATO " << target.getFileName() << (sfz ? " (CARTELLA SFZ)" : "") << ": " << rep.presets << " VOCI, "
+                << juce::String (rep.megabytes, 1) << " MB"
                 << (rep.missing.empty() ? juce::String() : juce::String (", ") + juce::String ((int) rep.missing.size()) + " NON TROVATE");
-        else msg << "SOUNDFONT NON CREATO: " << juce::String (err);
+        else msg << (sfz ? "SFZ NON CREATO: " : "SOUNDFONT NON CREATO: ") << juce::String (err);
         juce::MessageManager::callAsync ([done, msg] { done (msg); });
     });
 }
@@ -1257,6 +1364,15 @@ void BellafrateProcessor::getStateInformation (juce::MemoryBlock& dest)
         rb->setAttribute ("dirty", regDirty);
         rb->addChildElement (new juce::XmlElement (regBankToXml()));
     }
+    {
+        auto* cv = xml.createNewChildElement ("CUSTOMSF");
+        for (auto& c : custom)
+        {
+            auto* e = cv->createNewChildElement ("VOICE");
+            e->setAttribute ("file", c.file); e->setAttribute ("bank", c.bank); e->setAttribute ("prog", c.prog);
+            e->setAttribute ("name", c.name); e->setAttribute ("newBank", c.newBank); e->setAttribute ("newProg", c.newProg); e->setAttribute ("slot", c.slot);
+        }
+    }
     auto* pl = xml.createNewChildElement ("PLAYLIST");
     pl->setAttribute ("pos", playPos);
     for (auto& p : playlistPaths) pl->createNewChildElement ("ITEM")->setAttribute ("path", p);
@@ -1305,6 +1421,14 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
         lastReg = rb->getIntAttribute ("last", -1);
         regDirty = rb->getBoolAttribute ("dirty");
         regsChanged();
+    }
+    if (auto* cv = xml->getChildByName ("CUSTOMSF"))
+    {
+        custom.clear();
+        for (auto* e : cv->getChildWithTagNameIterator ("VOICE"))
+            custom.push_back ({ e->getStringAttribute ("file"), e->getIntAttribute ("bank"), e->getIntAttribute ("prog"), e->getStringAttribute ("name"),
+                                e->getIntAttribute ("newBank", -1), e->getIntAttribute ("newProg", -1), e->getIntAttribute ("slot") });
+        customChanged();
     }
     if (auto* pl = xml->getChildByName ("PLAYLIST"))
     {

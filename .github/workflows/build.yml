@@ -99,6 +99,8 @@ jobs:
           ./build/arranger_test voices Assets/styles/01_POP_8.mid /tmp/gugs.sf2
           python3 -c "import wave,struct,math; w=wave.open('/tmp/sine.wav','wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100); w.writeframes(b''.join(struct.pack('<hh',*(2*[int(12000*math.sin(2*math.pi*440*i/44100))])) for i in range(44100*5))); w.close()"
           for f in Assets/styles/*.mid; do ./build/arranger_test export "$f" /tmp/x1.sty sff1; ./build/arranger_test export "$f" /tmp/x2.sty sff2; done
+          for f in Assets/styles/*.mid; do ./build/arranger_test clips "$f" /tmp/clips; done
+          ./build/arranger_test subset Assets/styles/01_POP_8.mid /tmp/gugs.sf2 /tmp/sfz sfz
           ./build/arranger_test subset Assets/styles/01_POP_8.mid /tmp/gugs.sf2 /tmp/sub.sf2
           ./build/arranger_test demo Assets/styles/01_POP_8.mid /tmp/full.wav /tmp/gugs.sf2
           ./build/arranger_test demo Assets/styles/01_POP_8.mid /tmp/part.wav /tmp/sub.sf2

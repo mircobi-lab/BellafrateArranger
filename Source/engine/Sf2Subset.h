@@ -25,6 +25,12 @@ struct Sf2SubsetReport
 bool writeSf2Subset (const std::vector<Sf2Pick>& picks, const std::string& outFile, const std::string& name,
                      Sf2SubsetReport& report, std::string& error);
 
+// Esportazione in SFZ: cartella con un .sfz per preset e i campioni in WAV (samples/).
+// Generatori tradotti: zone di tasti e velocity, intonazione (centro, transpose, tune, keytrack), loop,
+// volume e pan, inviluppo del volume, filtro passa basso, esclusione (group/off_by), offset dei campioni.
+// Restano fuori LFO, inviluppo di modulazione e modulatori: il suono è vicino, non identico.
+bool writeSfz (const std::vector<Sf2Pick>& picks, const std::string& outDir, Sf2SubsetReport& report, std::string& error);
+
 // elenco dei preset di un .sf2 senza caricare i campioni (per i test)
 struct Sf2PresetInfo { int bank, prog; std::string name; };
 bool listSf2Presets (const std::string& file, std::vector<Sf2PresetInfo>& out, std::string& error);

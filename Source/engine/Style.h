@@ -107,4 +107,7 @@ bool loadStyle (const uint8_t* data, size_t size, const std::string& name, Style
 // tutte le voci che lo stile chiede: quelle iniziali e i cambi di programma dentro le sezioni
 struct StyleVoice { int part, msb, lsb, prog; bool operator== (const StyleVoice& o) const { return part == o.part && msb == o.msb && lsb == o.lsb && prog == o.prog; } };
 std::vector<StyleVoice> collectVoices (const Style&);
+
+// regole predefinite di una parte in una sezione (quelle degli stili MBStudio91 senza CASM)
+PartRule defaultPartRule (int part, int sec);
 }
