@@ -16,13 +16,15 @@ class BellafrateProcessor;
 class ControlSurface : private juce::MidiInputCallback, private juce::Timer
 {
 public:
-    enum Kind { None = 0, LaunchpadMini = 1, Push2 = 2 };
+    enum Kind { None = 0, LaunchpadMini = 1, Push2 = 2, Auto = 3 };
 
     explicit ControlSurface (BellafrateProcessor&);
     ~ControlSurface() override;
 
     void setKind (Kind);
-    Kind kind() const noexcept { return want; }
+    Kind kind() const noexcept { return choice; }        // scelta nel menu PAD
+    Kind activeKind() const noexcept { return want; }    // controller in uso (con AUTOMATICO: quello trovato)
+    juce::StringArray controllerPorts() const;           // porte del Push e della Launchpad che il sistema vede
     bool connected() const noexcept { return out != nullptr; }            // luci e modalità: basta l'uscita
     bool inputOpen() const noexcept { return in != nullptr; }             // tasti: serve anche l'ingresso
     juce::String portName() const { return name; }
@@ -45,7 +47,8 @@ public:
 
 private:
     BellafrateProcessor& proc;
-    Kind want = None;
+    Kind want = None, choice = None;
+    bool stillPresent() const;
     std::unique_ptr<juce::MidiInput> in;
     std::unique_ptr<juce::MidiOutput> out;
     juce::String name;

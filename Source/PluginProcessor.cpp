@@ -191,6 +191,7 @@ BellafrateProcessor::BellafrateProcessor()
     selectStyle (0);
     formats.registerBasicFormats();
     pad = std::make_unique<ControlSurface> (*this);
+    pad->setKind (ControlSurface::Auto);    // come gli altri programmi: il controller si trova da solo
     rescanSongs();
     startTimerHz (20);
 
@@ -1413,7 +1414,7 @@ void BellafrateProcessor::setStateInformation (const void* data, int size)
         params.replaceState (tree);
     }
     if (const juce::File sf (xml->getStringAttribute ("song")); sf.existsAsFile()) addSongFile (sf);
-    pad->setKind ((ControlSurface::Kind) xml->getIntAttribute ("surface", 0));
+    pad->setKind ((ControlSurface::Kind) xml->getIntAttribute ("surface", (int) ControlSurface::Auto));
     if (auto* rb = xml->getChildByName ("REGBANK"))
     {
         if (auto* x = rb->getChildByName ("BFAREG")) regBankFromXml (*x);

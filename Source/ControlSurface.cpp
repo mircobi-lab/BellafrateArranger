@@ -78,11 +78,34 @@ ControlSurface::~ControlSurface()
 
 void ControlSurface::setKind (Kind k)
 {
-    if (k == want) return;
+    if (k == choice && (k == Auto || k == want)) return;
     close();
-    want = k;
-    if (want != None) { open(); startTimerHz (30); }
-    else stopTimer();
+    choice = k;
+    want = k == Auto ? None : k;
+    if (choice == None) { stopTimer(); return; }
+    scanTicks = 1000;          // con AUTOMATICO si cerca subito
+    if (want != None) open();
+    startTimerHz (30);
+}
+
+juce::StringArray ControlSurface::controllerPorts() const
+{
+    juce::StringArray r;
+    auto look = [&r] (const juce::String& dir, const juce::String& n)
+    {
+        const auto s = n.toLowerCase();
+        if (s.contains ("push") || s.contains ("launchpad")) r.addIfNotAlreadyThere (dir + n);
+    };
+    for (auto& d : juce::MidiInput::getAvailableDevices()) look ("IN: ", d.name);
+    for (auto& d : juce::MidiOutput::getAvailableDevices()) look ("OUT: ", d.name);
+    return r;
+}
+
+bool ControlSurface::stillPresent() const
+{
+    if (out == nullptr) return false;
+    for (auto& d : juce::MidiOutput::getAvailableDevices()) if (d.name == name) return true;
+    return false;
 }
 
 void ControlSurface::log (const juce::String& line)
@@ -296,7 +319,31 @@ void ControlSurface::timerCallback()
 {
     if (intro) { tickIntro(); return; }
     if (display != nullptr && ++pageTicks >= 6) { pageTicks = 0; updatePage(); }
-    if (want != None && (! connected() || ! inputOpen()) && ++scanTicks >= 60) { scanTicks = 0; open(); }   // ricollegato: ogni 2 secondi
+    if (choice != None && ++scanTicks >= 60)    // ogni 2 secondi
+    {
+        scanTicks = 0;
+        if (connected() && ! stillPresent())
+        {
+            log ("controller scollegato: " + name);
+            close();
+            if (choice == Auto) want = None;
+        }
+        if (choice == Auto && want == None)
+        {
+            const auto seen = controllerPorts().joinIntoString (" | ");
+            if (seen != lastSeen) { log ("AUTOMATICO, porte dei controller: " + (seen.isEmpty() ? juce::String ("nessuna") : seen)); lastSeen = seen; }
+            // come gli altri programmi MBStudio91: prima il Push 2, poi la Launchpad Mini
+            for (Kind k : { Push2, LaunchpadMini })
+            {
+                want = k;
+                bool found = false;
+                for (auto& d : juce::MidiOutput::getAvailableDevices()) found = found || isPort (d.name, false, true);
+                if (found) { log (juce::String ("AUTOMATICO: trovato ") + (k == Push2 ? "Push 2" : "Launchpad Mini")); break; }
+                want = None;
+            }
+        }
+        if (want != None && (! connected() || ! inputOpen())) open();
+    }
 
     if (connected() || sendHook) refreshLeds (false);
 }

@@ -895,21 +895,30 @@ void BellafrateEditor::showRegBankMenu()
 void BellafrateEditor::showPadMenu()
 {
     juce::PopupMenu m;
-    const auto k = proc.surface().kind();
-    m.addItem (1, "NESSUNA", true, k == ControlSurface::None);
+    auto& pd = proc.surface();
+    const auto k = pd.kind();
+    m.addItem (4, "AUTOMATICO: PUSH 2, POI LAUNCHPAD MINI", true, k == ControlSurface::Auto);
     m.addItem (2, "LAUNCHPAD MINI (PRIMA SERIE)", true, k == ControlSurface::LaunchpadMini);
     m.addItem (3, juce::String::fromUTF8 ("PUSH 2 (MODALITÀ USER)"), true, k == ControlSurface::Push2);
+    m.addItem (1, "NESSUNA", true, k == ControlSurface::None);
+    m.addSeparator();
     if (k != ControlSurface::None)
     {
-        m.addSeparator();
-        m.addItem (-1, proc.surface().connected() ? "COLLEGATA: " + ui::upper (proc.surface().portName()) : juce::String ("NON TROVATA: LA CERCO OGNI 2 SECONDI"), false);
-        if (proc.surface().connected() && ! proc.surface().inputOpen()) m.addItem (-1, "TASTI NON ANCORA LETTI: CERCO LA PORTA DI INGRESSO", false);
-        m.addItem (4, "MOSTRA IL REGISTRO DELLE PORTE");
+        m.addItem (-1, pd.connected() ? "COLLEGATA: " + ui::upper (pd.portName()) : juce::String ("NESSUN CONTROLLER: CERCO OGNI 2 SECONDI"), false);
+        if (pd.connected() && ! pd.inputOpen()) m.addItem (-1, "TASTI NON ANCORA LETTI: CERCO LA PORTA DI INGRESSO", false);
     }
+    const auto ports = pd.controllerPorts();
+    if (ports.isEmpty()) m.addItem (-1, "IL SISTEMA NON VEDE PORTE PUSH O LAUNCHPAD", false);
+    for (auto& p : ports) m.addItem (-1, ui::upper (p), false);
+    m.addSeparator();
+    m.addItem (5, "MOSTRA IL REGISTRO DELLE PORTE");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&padButton), [this] (int r)
     {
-        if (r >= 1 && r <= 3) proc.surface().setKind ((ControlSurface::Kind) (r - 1));
-        if (r == 4) juce::FileLogger::getSystemLogFileFolder().getChildFile ("MBStudio91").getChildFile ("BellafrateArranger-Pad.log").revealToUser();
+        if (r == 1) proc.surface().setKind (ControlSurface::None);
+        if (r == 2) proc.surface().setKind (ControlSurface::LaunchpadMini);
+        if (r == 3) proc.surface().setKind (ControlSurface::Push2);
+        if (r == 4) proc.surface().setKind (ControlSurface::Auto);
+        if (r == 5) juce::FileLogger::getSystemLogFileFolder().getChildFile ("MBStudio91").getChildFile ("BellafrateArranger-Pad.log").revealToUser();
     });
 }
 
@@ -1010,7 +1019,7 @@ void BellafrateEditor::timerCallback()
     {
         const auto& pd = proc.surface();
         padButton.getProperties().set ("ledColour", pd.connected() ? ledGreen : ledAmber);
-        padButton.setToggleState (pd.kind() != ControlSurface::None && (pd.connected() || flash), juce::dontSendNotification);
+        padButton.setToggleState (pd.connected() || (pd.kind() != ControlSurface::None && pd.kind() != ControlSurface::Auto && flash), juce::dontSendNotification);
     }
     songPlay.setToggleState (s.songPlaying.load() && (! s.songPaused.load()), juce::dontSendNotification);
     songPause.setToggleState (s.songPaused.load() && flash, juce::dontSendNotification);
