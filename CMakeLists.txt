@@ -75,6 +75,21 @@ if(MSVC)
     target_compile_definitions(bfa_audio PRIVATE _USE_MATH_DEFINES NOMINMAX)
 endif()
 
+# libusb (LGPL 2.1): solo per il display del Push 2, statica dentro il plugin (come in Sample Forge)
+if(NOT BFA_ENGINE_ONLY)
+    set(LIBUSB_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(LIBUSB_INSTALL_TARGETS OFF CACHE BOOL "" FORCE)
+    set(LIBUSB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LIBUSB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    set(LIBUSB_ENABLE_UDEV OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(libusb
+        GIT_REPOSITORY https://github.com/libusb/libusb-cmake.git
+        GIT_TAG        v1.0.30-0
+        GIT_SHALLOW    TRUE)
+    FetchContent_MakeAvailable(libusb)
+    set_target_properties(usb-1.0 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
 add_executable(arranger_test tools/arranger_test.cpp)
 target_link_libraries(arranger_test PRIVATE bfa_gm bfa_audio)
 target_compile_definitions(arranger_test PRIVATE BFA_WITH_GM=1)
@@ -126,7 +141,8 @@ mbstudio_ui_add(BellafrateArranger)
 file(GLOB BFA_STYLES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/styles/*.mid")
 juce_add_binary_data(BellafrateStyles NAMESPACE BfaStyles HEADER_NAME BfaStyles.h SOURCES ${BFA_STYLES})
 
-set(BFA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ControlSurface.cpp)
+set(BFA_SOURCES Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ControlSurface.cpp
+                Source/push2/Push2Display.cpp Source/push2/Push2Protocol.cpp)
 target_sources(BellafrateArranger PRIVATE ${BFA_SOURCES})
 
 target_compile_definitions(BellafrateArranger PUBLIC
@@ -142,6 +158,7 @@ target_link_libraries(BellafrateArranger
     PRIVATE
         bfa_gm
         bfa_audio
+        usb-1.0
         BellafrateStyles
         juce::juce_audio_utils
     PUBLIC
@@ -156,5 +173,5 @@ if(BFA_SNAPSHOT)
     target_sources(BfaSnapshot PRIVATE tools/snapshot.cpp ${BFA_SOURCES})
     target_compile_definitions(BfaSnapshot PRIVATE JUCE_USE_MP3AUDIOFORMAT=1 JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
         JucePlugin_Name="BellafrateArranger" JucePlugin_IsSynth=1 JucePlugin_WantsMidiInput=1 JucePlugin_ProducesMidiOutput=1 JucePlugin_IsMidiEffect=0)
-    target_link_libraries(BfaSnapshot PRIVATE bfa_gm bfa_audio BellafrateStyles juce::juce_audio_utils)
+    target_link_libraries(BfaSnapshot PRIVATE bfa_gm bfa_audio usb-1.0 BellafrateStyles juce::juce_audio_utils)
 endif()

@@ -4,6 +4,12 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_events/juce_events.h>
+#include <juce_graphics/juce_graphics.h>
+
+#include <array>
+#include <atomic>
+
+class Push2Display;
 
 class BellafrateProcessor;
 
@@ -47,6 +53,29 @@ private:
     std::map<int, int> sent;     // chiave del LED -> colore inviato (si manda solo ciò che cambia)
     int scanTicks = 0;
     std::unique_ptr<juce::MidiOutput> liveOut;   // porta Live del Push, solo per il comando di modalità
+
+    // avvio come negli altri programmi MBStudio91: animazione, poi "premi un pad per continuare"
+    std::unique_ptr<Push2Display> display;
+    bool intro = false, paletteSet = false;
+    double introStart = 0;
+    uint32_t paletteGot = 0;
+    std::array<std::array<uint8_t, 4>, 17> paletteBackup {};
+    int pageTicks = 0;
+    void startIntro();
+    void tickIntro();
+    void endIntro();
+    void setIntroPalette();
+    void restorePalette();
+    void parseSysEx (const juce::MidiMessage&);
+    void sendSysEx (const std::vector<uint8_t>& withF0F7);
+    void updatePage();
+public:
+    juce::Image renderIntro (double t) const;     // pubbliche per le prove senza hardware
+    juce::Image renderPage() const;
+    bool introRunning() const noexcept { return intro; }
+    void startIntroForTest() { startIntro(); }
+    static int introShade (int row, int col, double t);   // 1-16 sulla tavolozza blu-verde
+private:
     juce::String lastSeen;
     void log (const juce::String&);
     bool isPort (const juce::String& name, bool input, bool userPort) const;

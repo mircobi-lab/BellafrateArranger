@@ -109,6 +109,34 @@ int main (int argc, char** argv)
             pad.setKind (ControlSurface::None);
         }
     }
+    if (const char* padDir = std::getenv ("BFA_PADSHOT"))
+    {
+        // display del Push senza hardware: fotogrammi dell'avvio e la pagina, in PNG
+        auto& pad = proc.surface();
+        pad.setKind (ControlSurface::Push2);
+        proc.storeRegistration (0); proc.storeRegistration (3);
+        juce::PNGImageFormat png;
+        for (double t : { 0.5, 1.2, 2.6 })
+        {
+            juce::FileOutputStream o (juce::File (padDir).getChildFile ("intro_" + juce::String (t, 1) + ".png"));
+            o.setPosition (0); o.truncate();
+            png.writeImageToStream (pad.renderIntro (t), o);
+        }
+        int notes = 0, cc = 0, sysex = 0;
+        pad.sendHook = [&] (const juce::MidiMessage& m) { notes += m.isNoteOn(); cc += m.isController(); sysex += m.isSysEx(); };
+        pad.startIntroForTest();
+        for (int i = 0; i < 20; ++i) juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+        std::printf ("avvio: in corso %d, note %d, sysex %d\n", (int) pad.introRunning(), notes, sysex);
+        pad.inject (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100));
+        std::printf ("dopo un pad: in corso %d, registrazione richiamata %d\n", (int) pad.introRunning(), proc.lastRegistration());
+        {
+            juce::FileOutputStream o (juce::File (padDir).getChildFile ("pagina.png"));
+            o.setPosition (0); o.truncate();
+            png.writeImageToStream (pad.renderPage(), o);
+        }
+        pad.sendHook = nullptr;
+        pad.setKind (ControlSurface::None);
+    }
     if (const char* clipDir = std::getenv ("BFA_CLIPS"))
     {
         bool ok = false;
